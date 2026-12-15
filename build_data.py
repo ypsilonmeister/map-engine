@@ -1,4 +1,3 @@
-import re
 #!/usr/bin/env python3
 """nodes_merged.csv / edges_merged.csv から data.json を生成する。
 
