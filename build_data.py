@@ -1,3 +1,4 @@
+import re
 #!/usr/bin/env python3
 """nodes_merged.csv / edges_merged.csv から data.json を生成する。
 
@@ -99,7 +100,17 @@ def main():
     if missing:
         print("端点が存在しないエッジ:", missing, file=sys.stderr); sys.exit(1)
     with open("data.json", "w", encoding="utf-8") as f:
-        json.dump({"nodes": nodes, "edges": edges}, f, ensure_ascii=False, indent=1)
+        out = {"nodes": nodes, "edges": edges}
+        palette_path = os.path.join(os.getcwd(), "palette.json")
+        if os.path.exists(palette_path):
+            with open(palette_path, encoding="utf-8") as pf:
+                palette = json.load(pf)
+            for section in ("groups", "edges"):
+                for key, val in palette.get(section, {}).items():
+                    if not (isinstance(val, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", val)):
+                        raise ValueError(f"palette.json {section}.{key}: bad color {val!r}")
+            out["palette"] = palette
+        json.dump(out, f, ensure_ascii=False, indent=1)
     print(f"nodes={len(nodes)} edges={len(edges)}")
 
 if __name__ == "__main__":

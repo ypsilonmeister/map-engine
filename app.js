@@ -4,7 +4,7 @@ import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LABEL, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
-import { GROUP_COLORS, EDGE_STYLES, hexColor } from './map_style.js';
+import { GROUP_COLORS, EDGE_STYLES, hexColor, applyPalette } from './map_style.js';
 import { EDGE_DEFAULT, EDGE_DIMMED } from '../config.js';
 import { STORIES, findEdgesBetween, validateStories } from '../stories.js';
 import * as Guide from './guide.js';
@@ -31,6 +31,7 @@ import {
 } from './i18n.js';
 
 const data = await (await fetch('data.json')).json();
+applyPalette(data.palette);
 let lang = getLang();
 let stories = localizeStories(STORIES, lang);
 const byId = new Map(data.nodes.map(n => [n.id, n]));
