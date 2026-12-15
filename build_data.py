@@ -33,9 +33,16 @@ def build_step_rank(rows):
         ws.update(int(x) for x in re.findall(r"W-(\d+)", r.get("出所W番号") or ""))
     return {w: i + 2 for i, w in enumerate(sorted(ws))}
 
+STEP_MODE = _cfg.get("step_mode", "rank")
+STEP_OFFSET = int(_cfg.get("step_offset", 252))
+
 def step_of(source):
     ws = [int(x) for x in re.findall(r"W-(\d+)", source or "")]
-    return STEP_RANK[min(ws)] if ws else 1
+    if not ws:
+        return 1
+    if STEP_MODE == "offset":
+        return min(ws) - STEP_OFFSET
+    return STEP_RANK[min(ws)]
 
 def main():
     global STEP_RANK

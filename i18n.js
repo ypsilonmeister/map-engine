@@ -5,7 +5,7 @@ import {
 } from '../config.js';
 
 export const LANGS = ['ja', 'en'];
-export { STORAGE_KEY, EN_GUIDE_CHARS_PER_SEC };
+export { STORAGE_KEY, EN_GUIDE_CHARS_PER_SEC, STRINGS };
 
 function assertLang(lang) {
   if (!Object.hasOwn(STRINGS, lang)) {
