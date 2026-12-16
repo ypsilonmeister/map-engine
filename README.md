@@ -9,5 +9,15 @@
 - i18n.js / lang.js: 言語切替の仕組み（文案は config.js）
 - map_style.js: 色・線種の受け渡し（実体は config.js）
 - stories_lib.js: ストーリー検証（各地図の stories.js はデータのみ）
-- build_data.py: CSV → data.json 生成（CWD の map_config.json を読む）
+- build_data.py: CSV → data.json 生成（CWD の map_config.json を読む。各地図側の palette.json を検証し、分野色・線種色を data.json の palette として埋め込む）
 - style.css / label_opacity.js
+
+## 使っているリポジトリ
+
+| 地図 | リポジトリ | 公開ページ | 規模（2026-12-16時点） |
+|---|---|---|---|
+| 数と法則の関連地図 | [number-law-map](https://github.com/ypsilonmeister/number-law-map) | https://ypsilonmeister.github.io/number-law-map/ | 332ノード・469エッジ |
+| 様式と人の関連地図 | [art-architecture-map](https://github.com/ypsilonmeister/art-architecture-map) | https://ypsilonmeister.github.io/art-architecture-map/ | 419ノード・500エッジ |
+| 音楽の関連地図 | [music-map](https://github.com/ypsilonmeister/music-map) | https://ypsilonmeister.github.io/music-map/ | 221ノード・290エッジ |
+
+各地図の CI は checkout（submodules: true）のうえで `python3 engine/build_data.py` を実行し、再生成した data.json がコミット済みのものと一致することを検査します。
