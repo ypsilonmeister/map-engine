@@ -44,6 +44,47 @@ def step_of(source):
         return min(ws) - STEP_OFFSET
     return STEP_RANK[min(ws)]
 
+LABEL_TEXT_COLOR = "#e8eaf2"
+THEME_KEYS = {"background", "accent", "accent2", "stars"}
+
+def is_hex_color(val):
+    return isinstance(val, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", val) is not None
+
+def contrast_ratio(a, b):
+    """WCAG の相対輝度によるコントラスト比。"""
+    def lum(h):
+        def lin(v):
+            s = v / 255
+            return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
+        r, g, bl = (lin(int(h[i:i + 2], 16)) for i in (1, 3, 5))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * bl
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+def validate_palette(palette):
+    for section in ("groups", "edges"):
+        for key, val in palette.get(section, {}).items():
+            if not is_hex_color(val):
+                raise ValueError(f"palette.json {section}.{key}: bad color {val!r}")
+    if "theme" not in palette:
+        return
+    theme = palette["theme"]
+    if not isinstance(theme, dict):
+        raise ValueError("palette.json theme: must be an object")
+    unknown = set(theme) - THEME_KEYS
+    if unknown:
+        raise ValueError(f"palette.json theme: unknown keys {sorted(unknown)}")
+    for key in ("background", "accent"):
+        if key not in theme:
+            raise ValueError(f"palette.json theme.{key}: required")
+    for key, val in theme.items():
+        if not (is_hex_color(val) or (key == "stars" and val is None)):
+            raise ValueError(f"palette.json theme.{key}: bad color {val!r}")
+    for label, color, minimum in (("label text", LABEL_TEXT_COLOR, 7), ("accent", theme["accent"], 3)):
+        ratio = contrast_ratio(color, theme["background"])
+        if ratio < minimum:
+            raise ValueError(f"palette.json theme: {label} contrast {ratio:.2f} < {minimum}")
+
 def main():
     global STEP_RANK
     with open("nodes_merged.csv", encoding="utf-8") as f:
@@ -104,10 +145,7 @@ def main():
         if os.path.exists(palette_path):
             with open(palette_path, encoding="utf-8") as pf:
                 palette = json.load(pf)
-            for section in ("groups", "edges"):
-                for key, val in palette.get(section, {}).items():
-                    if not (isinstance(val, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", val)):
-                        raise ValueError(f"palette.json {section}.{key}: bad color {val!r}")
+            validate_palette(palette)
             out["palette"] = palette
         json.dump(out, f, ensure_ascii=False, indent=1)
     print(f"nodes={len(nodes)} edges={len(edges)}")

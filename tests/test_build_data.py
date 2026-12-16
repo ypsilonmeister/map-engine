@@ -1,0 +1,45 @@
+"""python3 -m unittest discover -s tests"""
+import json, os, subprocess, sys, tempfile, unittest
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build_data.py")
+HEADER_N = "id,名前,分野,一言,発見年,年確度,出所W番号\nA,a,x,d,1,確定,W-1\n"
+HEADER_E = "始点,終点,種別,根拠,出所W番号,関係発見年,年確度（エッジ）\n"
+THEME = {"background": "#14100c", "accent": "#e07840", "accent2": "#e9c46a", "stars": None}
+
+def build(palette):
+    with tempfile.TemporaryDirectory() as d:
+        for name, text in (("nodes_merged.csv", HEADER_N), ("edges_merged.csv", HEADER_E)):
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        if palette is not None:
+            with open(os.path.join(d, "palette.json"), "w", encoding="utf-8") as f:
+                json.dump(palette, f)
+        r = subprocess.run([sys.executable, SCRIPT], cwd=d, capture_output=True, text=True)
+        out = None
+        if r.returncode == 0:
+            with open(os.path.join(d, "data.json"), encoding="utf-8") as f:
+                out = json.load(f)
+        return r, out
+
+class ThemeTest(unittest.TestCase):
+    def test_theme_is_embedded(self):
+        r, out = build({"theme": THEME})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out["palette"]["theme"], THEME)
+
+    def test_without_theme_output_is_unchanged(self):
+        _, out = build({"groups": {"x": "#000000"}})
+        self.assertEqual(out["palette"], {"groups": {"x": "#000000"}})
+        _, out = build(None)
+        self.assertNotIn("palette", out)
+
+    def test_invalid_themes(self):
+        for bad in ({**THEME, "accent": "red"}, {**THEME, "acent": "#ffffff"},
+                    {"background": "#14100c"}, {**THEME, "background": "#eeeeee"},
+                    {**THEME, "accent": "#222222"}):
+            r, _ = build({"theme": bad})
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("ValueError", r.stderr)
+
+if __name__ == "__main__":
+    unittest.main()

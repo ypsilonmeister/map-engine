@@ -11,7 +11,9 @@
 - stories_lib.js: ストーリー検証（各地図の stories.js はデータのみ）
 - build_data.py: CSV → data.json 生成（CWD の map_config.json を読む。各地図側の palette.json を検証し、分野色・線種色を data.json の palette として埋め込む）
 - physics_freeze.js: 物理の収束凍結・オンデマンド描画の予約・動きを減らす設定の静止配置・辺バッファ更新・計測カウンタ（純関数）
-- style.css / label_opacity.js
+- edge_batch.js / edge_style.js: 辺を「種別 × 細線／太線」の LineSegments2 に束ね、辺ごとの不透明度を属性で持つ
+- label_layout.js: ラベルの間引き（衝突判定・画面端への寄せ）とテクスチャの枠
+- theme.js / style.css: UI の基調色。label_opacity.js: ラベルの不透明度
 
 ## 使っているリポジトリ
 
@@ -31,8 +33,22 @@
 - `START_STORY` は導入とガイドの両ボタンから開くストーリーの ID です。省略時や未登録の ID を指定したときは、検証済みの `STORIES` の先頭を使います。
 - `INTRO_HIGHLIGHT_NODE` は導入で強調するノードの ID です。省略時は開始ストーリーの先頭ノードを使い、`null` で強調を無効にします。ストーリーの検証に失敗した場合はガイドを無効にし、明示指定した実在ノードだけを強調します。
 
+## テーマと線幅
+
+各地図の `palette.json` に任意の `theme` を書くと、`build_data.py` が検証して `data.json` に埋め込み、背景・霧・星・UI の基調色が変わります。`theme` が無い地図は従来の見た目のままです。
+
+```json
+"theme": { "background": "#14100c", "accent": "#e07840", "accent2": "#e9c46a", "stars": null }
+```
+
+`background` と `accent` は必須、`accent2` と `stars` は任意です（`stars: null` で星空を消します）。本文色 `#e8eaf2` と背景のコントラストが 7:1 未満、アクセントと背景が 3:1 未満ならビルドが失敗します。
+
+`config.js` に `export const EDGE_WIDTH = { base: 1.5, emphasis: 3 }`（CSS px）を置くと辺の太さを変えられます。`EDGE_STYLES[種別].width` はその種別の細線幅を上書きします。
+
+辺の描画は three の `LineMaterial` のシェーダを書き換えるため、各地図の importmap の `three@0.160.0` 固定が前提です。版を上げて目印が消えた場合は読み込み時に例外になります。
+
 ## 開発時の確認
 
-- エンジン直下で `node --test tests/*.test.mjs`、各地図のルートで `node engine/tests/og_check.mjs <リポジトリ名>` を実行します。
-- 地図の URL に `?engineDebug` を付けたときだけ、`window.__mapEngineDebug` の `nodeScreenPos(id)`（ビューポート内の CSS px）、`nodeWorldPos(id)`、`dragState()` で座標とドラッグ状態を読み取れます。
+- エンジン直下で `node --test tests/*.test.mjs` と `python3 -m unittest discover -s tests`、各地図のルートで `node engine/tests/og_check.mjs <リポジトリ名>` を実行します。
+- 地図の URL に `?engineDebug` を付けたときだけ、`window.__mapEngineDebug` の `nodeScreenPos(id)`（ビューポート内の CSS px）、`nodeWorldPos(id)`、`dragState()` で座標とドラッグ状態、`stats()` でカメラ状態・収まり・描画回数・ラベルの枚数と矩形を読み取れます。
 - 地図の URL に `?perf=1` を付けたときだけ、`window.__mapPerf.snapshot()` で物理・同期・描画・バッファ更新の累積回数を読み取れます。手順と比較元用パッチは `tools/perf/` にあります。
