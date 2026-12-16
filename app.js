@@ -4,7 +4,10 @@ import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LABEL, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
-import { GROUP_COLORS, EDGE_STYLES, hexColor, applyPalette } from './map_style.js';
+import { GROUP_COLORS, EDGE_STYLES, THEME, hexColor, applyPalette, applyTheme } from './map_style.js';
+import { createEdgeBatch } from './edge_batch.js';
+import { edgeAlphas, EDGE_WIDTH_DEFAULT } from './edge_style.js';
+import { layoutLabels, createLabelStore, labelScale, SEARCH_FORCE_MAX, TIER } from './label_layout.js';
 import * as CONFIG from '../config.js';
 import { presentGroups, spiralPoints } from './layout.js';
 import { resolveStartStory, resolveIntroHighlight } from './start_config.js';
@@ -46,6 +49,7 @@ import {
 const MAX_PIXEL_RATIO = 2;
 const data = await (await fetch('data.json')).json();
 applyPalette(data.palette);
+applyTheme(data.palette?.theme);
 let lang = getLang();
 let stories = localizeStories(STORIES, lang);
 const byId = new Map(data.nodes.map(n => [n.id, n]));
@@ -184,8 +188,8 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
 stage.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x070a14);
-scene.fog = new THREE.FogExp2(0x070a14, 0.0013);
+scene.background = new THREE.Color(THEME.background);
+scene.fog = new THREE.FogExp2(THEME.background, 0.0013);
 const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 4000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.autoRotate = !reducedMotion;
@@ -230,8 +234,8 @@ const rimLight = new THREE.DirectionalLight(0x6ea8ff, 0.7);
 rimLight.position.set(-90, -40, -80);
 scene.add(rimLight);
 
-// 星空
-{
+// 星空（テーマで stars: null なら出さない）
+if (THEME.stars !== null) {
   const starCount = 1600;
   const starPos = new Float32Array(starCount * 3);
   for (let i = 0; i < starCount; i++) {
@@ -241,41 +245,54 @@ scene.add(rimLight);
   const starGeo = new THREE.BufferGeometry();
   starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
   const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({
-    color: 0xcdd8ff, size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0.75, fog: false,
+    color: THEME.stars, size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0.75, fog: false,
   }));
   scene.add(stars);
 }
 
+// 文字寸法はテクスチャと別に持つ（衝突判定・タグ配置・カメラの fit はテクスチャ無しで行う）
+const LABEL_FONT = '28px sans-serif';
+const LABEL_TEX_SCALE = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO) < 1.5 ? 1 : 1.5;
+const measureCtx = document.createElement('canvas').getContext('2d');
+const labelMetrics = new Map(); // id -> { w, h }（等倍のワールド寸法）
+function updateLabelMetrics() {
+  measureCtx.font = LABEL_FONT;
+  for (const n of data.nodes) {
+    const px = Math.ceil(measureCtx.measureText(nodeText(lang, n).name).width) + 16;
+    labelMetrics.set(n.id, { w: px / 14, h: 40 / 14 });
+  }
+}
+updateLabelMetrics();
+
 function createLabelTexture(text) {
   const c = document.createElement('canvas');
   const ctx = c.getContext('2d');
-  ctx.font = '28px sans-serif';
-  c.width = Math.ceil(ctx.measureText(text).width) + 16;
-  c.height = 40;
+  ctx.font = LABEL_FONT;
+  const width = Math.ceil(ctx.measureText(text).width) + 16;
+  c.width = Math.ceil(width * LABEL_TEX_SCALE);
+  c.height = Math.ceil(40 * LABEL_TEX_SCALE);
   const g = c.getContext('2d');
-  g.font = '28px sans-serif';
+  g.scale(c.width / width, c.height / 40);
+  g.font = LABEL_FONT;
   g.fillStyle = '#e8eaf2';
   g.textBaseline = 'middle';
   g.shadowColor = 'rgba(0,0,0,0.85)';
-  g.shadowBlur = 6;
+  g.shadowBlur = 6 * LABEL_TEX_SCALE;
   g.fillText(text, 8, 21);
-  return { tex: new THREE.CanvasTexture(c), width: c.width / 14, height: c.height / 14 };
+  const tex = new THREE.CanvasTexture(c);
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  return tex;
 }
 
-function makeLabel(text) {
-  const { tex, width, height } = createLabelTexture(text);
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, opacity: 0.95, depthWrite: false }));
-  sp.scale.set(width, height, 1);
+// テクスチャを持たない間のスプライトは非表示で、この1x1を指す
+const blankTex = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+blankTex.needsUpdate = true;
+
+function makeLabel() {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: blankTex, transparent: true, opacity: 0, depthWrite: false }));
+  sp.visible = false;
   return sp;
-}
-
-function setLabelText(sprite, text) {
-  const { tex, width, height } = createLabelTexture(text);
-  const prev = sprite.material.map;
-  sprite.material.map = tex;
-  sprite.material.needsUpdate = true;
-  if (prev) prev.dispose();
-  sprite.scale.set(width, height, 1);
 }
 
 function makeGlowTexture() {
@@ -307,9 +324,8 @@ for (const n of data.nodes) {
   m.scale.setScalar(0.0001);
   m.userData.node = n;
   grp.add(m);
-  const label = makeLabel(nodeText(lang, n).name);
+  const label = makeLabel();
   label.position.set(0, baseR + 1.5, 0);
-  label.material.opacity = 0;
   grp.add(label);
   let glow = null;
   if (deg >= 6) {
@@ -324,29 +340,69 @@ for (const n of data.nodes) {
   scene.add(grp);
   nodeObjs.set(n.id, {
     group: grp, mesh: m, label, glow, baseR, deg, major: isMajor(deg, n.group),
-    appear: 0, timeVisible: false, dim: 1, spawnLeft: 0, searchHit: false,
+    appear: 0, timeVisible: false, dim: 1, spawnLeft: 0, searchHit: false, neighbor: false,
+    // 次の描画でのラベルの希望（高さ・不透明度・層）と、画面端への寄せ量（px）
+    tag: { y: baseR + 1.5, opacity: 0, tier: TIER.normal }, nudgeX: 0, nudgeY: 0,
   });
 }
 
-const edgeObjs = [];
-for (const e of data.edges) {
-  const st = EDGE_STYLES[e.type] ?? EDGE_STYLES[EDGE_DEFAULT];
-  const geo = new THREE.BufferGeometry().setFromPoints([pos.get(e.s), pos.get(e.t)]);
-  const opts = { color: st.color, transparent: true, opacity: 0 };
-  const mat = st.dash
-    ? new THREE.LineDashedMaterial({ ...opts, dashSize: st.dash[0], gapSize: st.dash[1] })
-    : new THREE.LineBasicMaterial(opts);
-  const line = new THREE.Line(geo, mat);
-  if (st.dash) {
-    // 距離属性は生成時に1度だけ確保し、以後は writeSegment で直接書き換える
-    line.computeLineDistances();
-    perf.count('computeLineDistances');
-    perf.count('lineDistanceAlloc');
+const labelStore = createLabelStore({
+  create: id => createLabelTexture(nodeText(lang, byId.get(id)).name),
+  dispose: tex => tex.dispose(),
+  bind: (id, tex) => {
+    const label = nodeObjs.get(id).label;
+    label.material.map = tex ?? blankTex;
+    if (!tex) label.visible = false;
+  },
+});
+let labelRects = new Map(); // 直近の配置結果（計測用）
+
+// ガイド焦点中の脇役は球の代わりに小さな点で描く
+const nodeIndex = new Map(data.nodes.map((n, i) => [n.id, i]));
+const dotPos = new THREE.BufferAttribute(new Float32Array(data.nodes.length * 3), 3);
+const dotColor = new THREE.BufferAttribute(new Float32Array(data.nodes.length * 4), 4);
+{
+  const c = new THREE.Color();
+  data.nodes.forEach((n, i) => {
+    c.setHex(GROUP_COLORS[n.group] ?? 0xffffff);
+    dotColor.array.set([c.r, c.g, c.b, 0], i * 4);
+    const p = pos.get(n.id);
+    dotPos.array.set([p.x, p.y, p.z], i * 3);
+  });
+}
+const dotGeo = new THREE.BufferGeometry();
+dotGeo.setAttribute('position', dotPos);
+dotGeo.setAttribute('color', dotColor);
+const contextDots = new THREE.Points(dotGeo, new THREE.PointsMaterial({
+  size: 3, sizeAttenuation: false, vertexColors: true, transparent: true, depthWrite: false, fog: true,
+}));
+contextDots.frustumCulled = false;
+contextDots.visible = false;
+scene.add(contextDots);
+
+const EDGE_WIDTH = { ...EDGE_WIDTH_DEFAULT, ...CONFIG.EDGE_WIDTH };
+const edgeType = e => (EDGE_STYLES[e.type] ? e.type : EDGE_DEFAULT);
+const edgeCounts = new Map();
+const edgeObjs = data.edges.map(e => {
+  const type = edgeType(e);
+  const slot = edgeCounts.get(type) ?? 0;
+  edgeCounts.set(type, slot + 1);
+  return { edge: e, type, slot, appear: 0, timeVisible: false, dim: 1 };
+});
+const edgeBatches = new Map();
+{
+  const resolution = new THREE.Vector2(Math.max(stage.clientWidth, 1), Math.max(stage.clientHeight, 1));
+  for (const [type, count] of edgeCounts) {
+    const style = EDGE_STYLES[type];
+    const batch = createEdgeBatch({ count, style, widths: EDGE_WIDTH, resolution });
+    edgeBatches.set(type, batch);
+    for (const layer of batch.layers) scene.add(layer.mesh);
+    if (style.dash) perf.count('lineDistanceAlloc');
   }
-  line.userData.edge = e;
-  line.visible = false;
-  scene.add(line);
-  edgeObjs.push({ line, appear: 0, timeVisible: false, dim: 1 });
+  for (const rec of edgeObjs) {
+    edgeBatches.get(rec.type).write(rec.slot, pos.get(rec.edge.s), pos.get(rec.edge.t));
+  }
+  for (const batch of edgeBatches.values()) batch.flushPositions();
 }
 
 // ---- 凡例 ----
@@ -383,6 +439,9 @@ const playTextEl = playBtn.querySelector('.play-text');
 let playing = false;
 let selectedId = null;
 let simStarted = false;
+let fitCheckPending = false;
+let cameraMode = 'init';
+let viewSize = null;
 let prologueYear = null;
 const epochQueue = [];
 let epochBatchTotal = 0;
@@ -455,8 +514,9 @@ function applyTime({ suppressSpawn = false } = {}) {
     if (nbrs) dim = nbrs.has(n.id) ? 1 : 0.1;
     o.dim = dim;
   }
+  for (const n of data.nodes) nodeObjs.get(n.id).neighbor = Boolean(nbrs?.has(n.id));
   for (const rec of edgeObjs) {
-    const e = rec.line.userData.edge;
+    const e = rec.edge;
     rec.timeVisible = edgeVisible(e);
     let dim = 1;
     if (selectedId) dim = (e.s === selectedId || e.t === selectedId) ? 1.5 : 0.06;
@@ -468,6 +528,8 @@ function applyTime({ suppressSpawn = false } = {}) {
   countLabel.textContent = t(lang, 'countLabel', shown, data.nodes.length);
   // 物理の対象（timeVisible）が増減したときだけ物理を起こす。検索・種別・選択は再描画のみ。
   if (visibilityChanged && simStarted) wakePhysics();
+  // 物理が止まったまま表示対象が増えても、次の描画の前に一度だけ全景を検査する
+  if (visibilityChanged) fitCheckPending = true;
   simStarted = true;
   invalidate();
 }
@@ -600,6 +662,7 @@ installLightDismissFallback(epochDialog);
 let guideState = Guide.createGuideState({ reduced: reducedMotion });
 let savedBeforeGuide = null; // { camPos, target, autoRotate }
 let guideReturnFocusEl = null;
+let lastRestore = null; // 直近の復元の補正（計測用）
 let camAnim = null; // { type: 'focus'|'overview'|'restore', elapsed, duration, startPos, startTarget, endPos, endTarget, startOffset, endOffset, restoreAutoRotate }
 let curViewOffset = { x: 0, y: 0 };
 let guideTrackFocus = false;
@@ -657,16 +720,22 @@ function getActiveStoryAndStep() {
   return { story, step: guideState.step, idA, idB, edge };
 }
 
-function nodeExtent(id) {
+// s は最小表示高さによる倍率（スプライトの前回の状態には依存させない）
+function nodeExtent(id, s = 1) {
   const o = nodeObjs.get(id);
-  const boost = 1.35;
-  const r = o.baseR * boost;
+  const m = labelMetrics.get(id);
+  const r = o.baseR * 1.35;
   return {
     r,
-    labelHalfW: o.label.scale.x / 2,
-    labelY: r + 1.5,
-    labelHalfH: o.label.scale.y / 2,
+    labelHalfW: m.w * s / 2,
+    labelY: r + 1.5 + (s - 1) * m.h / 2,
+    labelHalfH: m.h * s / 2,
   };
+}
+
+// ラベル中心の深度 depth で 1px にあたるワールド長
+function worldPerPx(depth) {
+  return (2 * depth * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(stage.clientHeight, 1);
 }
 
 function computeStepCamera(refCamPos = camera.position) {
@@ -675,14 +744,24 @@ function computeStepCamera(refCamPos = camera.position) {
   const W = Math.max(stage.clientWidth, 1);
   const H = Math.max(stage.clientHeight, 1);
   const inset = measureFocusInset();
-  const res = Guide.computeFocusCamera({
+  const solve = (sa, sb) => Guide.computeFocusCamera({
     posA: pos.get(cur.idA),
     posB: pos.get(cur.idB),
-    extentA: nodeExtent(cur.idA),
-    extentB: nodeExtent(cur.idB),
+    extentA: nodeExtent(cur.idA, sa),
+    extentB: nodeExtent(cur.idB, sb),
     currentCamPos: refCamPos,
     viewport: { width: W, height: H, fovY: camera.fov, inset },
   });
+  // 等倍で距離を求め、その距離で最小表示高さに届かないラベルがあれば倍率込みで解き直す
+  const first = solve(1, 1);
+  const scaleAt = id => {
+    const p = pos.get(id);
+    const e = nodeExtent(id);
+    const depth = Math.hypot(first.position.x - p.x, first.position.y - p.y - e.labelY, first.position.z - p.z);
+    return labelScale(labelMetrics.get(id).h / worldPerPx(depth));
+  };
+  const sa = scaleAt(cur.idA), sb = scaleAt(cur.idB);
+  const res = sa > 1 || sb > 1 ? solve(sa, sb) : first;
   return {
     position: new THREE.Vector3(res.position.x, res.position.y, res.position.z),
     target: new THREE.Vector3(res.target.x, res.target.y, res.target.z),
@@ -714,6 +793,7 @@ function moveCameraTo(goal, { type, instant = false, restoreAutoRotate = false }
     startOffset: { x: curViewOffset.x, y: curViewOffset.y },
     endOffset: endOff,
     restoreAutoRotate,
+    fitDir: goal.position.clone().sub(goal.target),
   };
   invalidate();
 }
@@ -725,24 +805,110 @@ function focusCurrentStep({ instant = false } = {}) {
   if (!goal) return;
   prevFocusMid.copy(goal.target);
   guideTrackFocus = true;
+  cameraMode = Guide.nextCameraMode(cameraMode, 'guide-focus').mode;
   moveCameraTo(goal, { type: 'focus', instant });
 }
 
-function moveCameraToOverview({ instant = false } = {}) {
-  const W = Math.max(stage.clientWidth, 1);
-  const H = Math.max(stage.clientHeight, 1);
-  const positions = [...pos.values()];
-  const ov = Guide.computeOverviewCamera({
-    positions,
-    viewport: { width: W, height: H, fovY: camera.fov },
+// ---- 全景の fit ----
+function fitViewport() {
+  return {
+    width: Math.max(stage.clientWidth, 1),
+    height: Math.max(stage.clientHeight, 1),
+    fovY: camera.fov,
+  };
+}
+// 現在表示対象のノード（ガイド中は全ノード）の実座標
+function fitPoints() {
+  const out = [];
+  for (const n of data.nodes) {
+    const o = nodeObjs.get(n.id);
+    if (!guideState.active && !o.timeVisible) continue;
+    const p = pos.get(n.id);
+    out.push({
+      x: p.x, y: p.y, z: p.z,
+      r: o.baseR, up: o.baseR + 3, labelY: o.baseR + 1.5, labelHalfW: labelMetrics.get(n.id).w / 2,
+    });
+  }
+  return out;
+}
+// 起動直後の仮の点群（分野中心と規模からの見積もり）。収まりは毎フレームの実座標の検査が保証する
+const PROVISIONAL_K = 6;
+function provisionalPoints() {
+  const counts = new Map();
+  for (const n of data.nodes) {
+    if (nodeObjs.get(n.id).timeVisible) counts.set(n.group, (counts.get(n.group) ?? 0) + 1);
+  }
+  return [...counts].map(([g, count]) => {
+    const c = groupCenter.get(g) ?? { x: 0, y: 0, z: 0 };
+    const r = PROVISIONAL_K * Math.cbrt(count);
+    return { x: c.x, y: c.y, z: c.z, r, up: r };
   });
+}
+const toVec = v => new THREE.Vector3(v.x, v.y, v.z);
+const currentView = () => ({ position: camera.position, target: controls.target });
+function placeCamera(view) {
+  camera.position.copy(view.position);
+  controls.target.copy(view.target);
+  controls.update();
+  invalidate();
+}
+// 距離が足りないときだけ広げる（注視点と向きは保つ）
+function extendFit(points = fitPoints()) {
+  const next = Guide.ensureProvisionalFit(currentView(), points, fitViewport());
+  if (!next) return false;
+  camera.position.copy(next);
+  controls.update();
+  return true;
+}
+function fitProvisional() {
+  const view = Guide.computeFitCamera({
+    points: provisionalPoints(), viewport: fitViewport(), orbit: true,
+    direction: camera.position.clone().sub(controls.target),
+  });
+  placeCamera(view);
+  extendFit();
+}
+function fitNow() {
+  placeCamera(Guide.computeFitCamera({
+    points: fitPoints(), viewport: fitViewport(), direction: camera.position.clone().sub(controls.target),
+  }));
+}
+
+function moveCameraToOverview({ instant = false } = {}) {
+  cameraMode = Guide.nextCameraMode(cameraMode, guideState.active ? 'guide-overview' : 'overview').mode;
   guideTrackFocus = false;
   clearViewOffsetNow();
+  const fit = Guide.computeFitCamera({
+    points: fitPoints(), viewport: fitViewport(), direction: camera.position.clone().sub(controls.target),
+  });
   moveCameraTo({
-    position: new THREE.Vector3(ov.position.x, ov.position.y, ov.position.z),
-    target: new THREE.Vector3(ov.target.x, ov.target.y, ov.target.z),
+    position: toVec(fit.position),
+    target: toVec(fit.target),
     viewOffset: { x: 0, y: 0 },
   }, { type: 'overview', instant });
+}
+
+// 凍結時：収まっていて引きすぎてもいなければ動かさない。縮めるのはここだけ
+function fitOnFreeze() {
+  if (!Guide.FULL_VIEW_MODES.has(cameraMode)) return;
+  const anim = camAnim && camAnim.type !== 'focus' ? camAnim : null;
+  const view = anim ? { position: anim.endPos, target: anim.endTarget } : currentView();
+  const points = fitPoints();
+  const viewport = fitViewport();
+  const fit = Guide.computeFitCamera({
+    points, viewport, direction: view.position.clone().sub(view.target),
+  });
+  cameraMode = Guide.nextCameraMode(cameraMode, 'freeze-fit').mode;
+  const keep = Guide.fitsInView(points, view, viewport)
+    && view.position.distanceTo(view.target) < fit.distance * 1.05;
+  if (anim) {
+    if (anim.type !== 'restore' || !keep) {
+      anim.endPos.copy(fit.position);
+      anim.endTarget.copy(fit.target);
+    }
+  } else if (!keep) {
+    moveCameraTo({ position: toVec(fit.position), target: toVec(fit.target) }, { type: 'settle' });
+  }
 }
 
 function styleEdgeBadge(el, type) {
@@ -848,6 +1014,9 @@ function startGuide(storyId, triggerEl) {
       camPos: camera.position.clone(),
       target: controls.target.clone(),
       autoRotate: controls.autoRotate,
+      mode: cameraMode,
+      width: fitViewport().width,
+      height: fitViewport().height,
       settingsOpen: controlsEl.classList.contains('settings-open'),
     };
     controlsEl.classList.remove('settings-open');
@@ -937,9 +1106,22 @@ function exitGuide() {
     savedBeforeGuide = null;
     controlsEl.classList.toggle('settings-open', Boolean(snap.settingsOpen));
     settingsBtn.setAttribute('aria-expanded', String(Boolean(snap.settingsOpen)));
+    let goal;
+    if (snap.mode === 'auto-provisional' && frozenOnce) {
+      cameraMode = 'auto-settled';
+      goal = Guide.computeFitCamera({
+        points: fitPoints(), viewport: fitViewport(), direction: snap.camPos.clone().sub(snap.target),
+      });
+    } else {
+      cameraMode = snap.mode;
+      goal = Guide.restoreCamera(
+        { position: snap.camPos, target: snap.target, mode: snap.mode, width: snap.width, height: snap.height },
+        fitPoints(), fitViewport());
+    }
+    lastRestore = goal.correction ?? 'refit';
     moveCameraTo({
-      position: snap.camPos,
-      target: snap.target,
+      position: toVec(goal.position),
+      target: toVec(goal.target),
       viewOffset: { x: 0, y: 0 },
     }, { type: 'restore', restoreAutoRotate: snap.autoRotate });
   }
@@ -1003,9 +1185,8 @@ window.addEventListener('keydown', ev => {
 controls.addEventListener('start', () => {
   controls.autoRotate = false;
   autoRotateFade = null;
-  if (camAnim) {
-    camAnim = null;
-  }
+  camAnim = null;
+  cameraMode = Guide.nextCameraMode(cameraMode, 'controls-start').mode;
   if (guideState.active && !guideState.overview) {
     guideTrackFocus = false;
     if (!guideState.paused) {
@@ -1026,6 +1207,11 @@ function resize() {
   renderer.setSize(w, h);
   camera.aspect = w / h;
   guideLineMat.resolution.set(w, h);
+  for (const batch of edgeBatches.values()) {
+    for (const layer of batch.layers) layer.mat.resolution.set(w, h);
+  }
+  const resized = viewSize !== null && (viewSize.w !== w || viewSize.h !== h);
+  viewSize = { w, h };
   if (guideState.active && !guideState.overview) {
     const goal = computeStepCamera(camAnim?.endPos ?? camera.position);
     if (goal) {
@@ -1048,6 +1234,12 @@ function resize() {
   } else {
     clearViewOffsetNow();
     camera.updateProjectionMatrix();
+    // 全景を保つ状態だけ収め直す。手動の視点はアスペクト比だけ更新する
+    if (resized && Guide.FULL_VIEW_MODES.has(cameraMode)) {
+      if (camAnim) Guide.retargetFitAnim(camAnim, fitPoints(), fitViewport());
+      else if (cameraMode === 'auto-provisional') fitProvisional();
+      else fitNow();
+    }
   }
 }
 new ResizeObserver(resize).observe(stage);
@@ -1248,10 +1440,9 @@ setupSlider();
 onLangChange(nextLang => {
   lang = nextLang;
   stories = localizeStories(STORIES, lang);
-  for (const n of data.nodes) {
-    const o = nodeObjs.get(n.id);
-    if (o) setLabelText(o.label, nodeText(lang, n).name);
-  }
+  updateLabelMetrics();
+  labelStore.rebuild();
+  fitCheckPending = true;
   renderLegend();
   updatePlayBtnUI();
   applyTime({ suppressSpawn: true }); // ラベル差し替えの再描画もここで要求される
@@ -1309,6 +1500,7 @@ function freezePhysics() {
     // 通常起動の自動回転は最初の凍結で終える（急に止めず、速度を落としてから止める）
     if (controls.autoRotate) autoRotateFade = { elapsed: 0 };
   }
+  fitOnFreeze();
 }
 // 物理の再開：連続時間をリセットし、通常時のみ凍結を解除してフレームを要求する。
 // 出現やリリースで設定した速度は消さない。
@@ -1414,44 +1606,37 @@ function syncPositions() {
     const p = pos.get(id);
     if (!g.position.equals(p)) {
       g.position.copy(p);
+      dotPos.array.set([p.x, p.y, p.z], nodeIndex.get(id) * 3);
+      dotPos.needsUpdate = true;
       _changedIds.add(id);
     }
   }
   movedIds.clear();
   if (_changedIds.size === 0) return false;
   for (const rec of edgeObjs) {
-    const e = rec.line.userData.edge;
+    const e = rec.edge;
     if (!_changedIds.has(e.s) && !_changedIds.has(e.t)) continue;
-    const geo = rec.line.geometry;
-    const posAttr = geo.attributes.position;
-    const distAttr = geo.attributes.lineDistance ?? null;
-    const { posChanged, distChanged } = writeSegment(
-      posAttr.array, distAttr ? distAttr.array : null, pos.get(e.s), pos.get(e.t));
-    if (posChanged) {
-      posAttr.needsUpdate = true;
-      geo.computeBoundingSphere();
-      perf.count('edgePositionUpload');
-    }
-    if (distChanged) {
-      distAttr.needsUpdate = true;
-      perf.count('edgeDistanceUpload');
-    }
+    edgeBatches.get(rec.type).write(rec.slot, pos.get(e.s), pos.get(e.t));
+  }
+  for (const batch of edgeBatches.values()) {
+    const uploaded = batch.flushPositions();
+    if (uploaded.pos) perf.count('edgePositionUpload');
+    if (uploaded.dist) perf.count('edgeDistanceUpload');
   }
   return true;
 }
 
-// 初期カメラ配置（動きを減らす設定では静止配置の全点から全景を求める）
+// 初期カメラ配置（動きを減らす設定では静止配置の実座標に合わせる）
 {
-  const initW = Math.max(stage.clientWidth, 1);
-  const initH = Math.max(stage.clientHeight, 1);
-  const ov = Guide.computeOverviewCamera({
-    positions: reducedMotion ? [...pos.values()] : [],
-    viewport: { width: initW, height: initH, fovY: camera.fov },
-  });
-  camera.position.set(ov.position.x, ov.position.y, ov.position.z);
-  controls.target.set(ov.target.x, ov.target.y, ov.target.z);
-  controls.update();
-  invalidate();
+  camera.position.set(0, 34, 128);
+  controls.target.set(0, 0, 0);
+  if (reducedMotion) {
+    cameraMode = 'auto-settled';
+    fitNow();
+  } else {
+    cameraMode = 'auto-provisional';
+    fitProvisional();
+  }
 }
 
 // 動きを減らす設定の動的切替
@@ -1468,7 +1653,8 @@ reducedQuery.addEventListener('change', ev => {
     }
     // 一度も収束していない（原点付近に固まっている）なら静止配置に即座に置き換える。
     // 収束済みなら現在位置を保持する。
-    if (!physicsFrozen && !frozenOnce) {
+    const replaceLayout = !physicsFrozen && !frozenOnce;
+    if (replaceLayout) {
       const layout = computeStaticLayout();
       for (const [id, p] of layout) {
         pos.get(id).set(p.x, p.y, p.z);
@@ -1486,6 +1672,15 @@ reducedQuery.addEventListener('change', ev => {
       if (camAnim.type === 'restore') clearViewOffsetNow();
       camAnim = null;
       controls.update();
+    }
+    if (replaceLayout) {
+      fitCheckPending = true;
+      // 一度も収束していない起動直後の切替は、動きを減らす設定での起動と同じ扱い
+      if (cameraMode === 'auto-provisional') {
+        syncPositions();
+        cameraMode = Guide.nextCameraMode(cameraMode, 'reduced-start').mode;
+        fitNow();
+      }
     }
     if (guideState.active) {
       renderGuideUI();
@@ -1553,7 +1748,18 @@ window.addEventListener('pointermove', ev => {
   if (!dragMoved) {
     if (Math.hypot(ev.clientX - dragStartX, ev.clientY - dragStartY) <= 5) return;
     dragMoved = true;
+    // ドラッグ中に全景を追うとカメラが引き続けるので、手動の視点に切り替える
+    cameraMode = Guide.nextCameraMode(cameraMode, 'node-drag-confirm').mode;
+    camAnim = null;
+    clearViewOffsetNow();
     dragId = dragCandidate;
+    // 候補の間にカメラが動いていても跳ばないよう、平面とオフセットを取り直す
+    const p0 = pos.get(dragId);
+    camera.updateMatrixWorld();
+    dragPlane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), p0);
+    const grabbed = dragPoint({ clientX: dragStartX, clientY: dragStartY });
+    if (grabbed) dragOffset.copy(p0).sub(grabbed);
+    else dragOffset.set(0, 0, 0);
     renderer.domElement.style.cursor = 'grabbing';
   }
   const hit = dragPoint(ev);
@@ -1618,6 +1824,31 @@ if (new URLSearchParams(location.search).has('engineDebug')) {
     nodeWorldPos(id) {
       const p = pos.get(id);
       return p ? { x: p.x, y: p.y, z: p.z } : null;
+    },
+    stats() {
+      const points = fitPoints();
+      const show = [...labelStore.active.values()];
+      return {
+        cameraMode,
+        fits: Guide.fitsInView(points, currentView(), fitViewport()),
+        distance: camera.position.distanceTo(controls.target),
+        camera: camera.position.toArray(),
+        target: controls.target.toArray(),
+        physicsFrozen,
+        scheduled: scheduler.scheduled,
+        drawCalls: renderer.info.render.calls,
+        textures: renderer.info.memory.textures,
+        labels: {
+          shown: show.filter(r => r.target === 1).length,
+          active: labelStore.active.size,
+          idle: labelStore.idle.size,
+          pending: show.filter(r => r.show !== r.target).length,
+          ...labelStore.stats,
+          rects: Object.fromEntries([...labelRects].filter(([id]) => labelStore.active.get(id)?.target === 1)
+            .map(([id, v]) => [id, { ...v.rect, dx: v.dx, dy: v.dy, tier: v.tier }])),
+        },
+        lastRestore,
+      };
     },
     dragState() {
       return { candidate: dragCandidate, dragId, pointerId: dragPointerId, moved: dragMoved, controlsEnabled: controls.enabled };
@@ -1703,6 +1934,84 @@ function updateGuideLine(idA, idB, type) {
   setGuideLineStyle(type);
   updateGuideLineVerts(idA, idB);
   guideLine.visible = true;
+}
+
+// ---- ラベルの配置と反映 ----
+const _right = new THREE.Vector3();
+const _up = new THREE.Vector3();
+const _labelPos = new THREE.Vector3();
+const _tmp = new THREE.Vector3();
+let dotsWereVisible = false;
+
+// 表示するラベルを決めて状態を合わせ、スプライトへ反映する。フェードが未達なら true
+function updateLabels(focus, activeCur, W, H, dt) {
+  camera.getWorldDirection(_camDir);
+  _right.setFromMatrixColumn(camera.matrixWorld, 0);
+  _up.setFromMatrixColumn(camera.matrixWorld, 1);
+  // 等倍の高さと、最小表示高さに持ち上げた後のラベル中心
+  const measure = (id, o) => {
+    const m = labelMetrics.get(id);
+    _labelPos.copy(o.group.position);
+    _labelPos.y += o.tag.y;
+    const depthNat = _tmp.copy(_labelPos).sub(camera.position).dot(_camDir);
+    const hNat = m.h / worldPerPx(Math.max(depthNat, 0.01));
+    const s = labelScale(hNat);
+    const lift = o.tag.y + (s - 1) * m.h / 2;
+    _labelPos.y = o.group.position.y + lift;
+    const depth = _tmp.copy(_labelPos).sub(camera.position).dot(_camDir);
+    return { m, s, hNat, lift, depth };
+  };
+
+  let pending = 0;
+  if (focus) {
+    const entries = [activeCur.idA, activeCur.idB]
+      .filter(id => nodeObjs.get(id).appear > 0.01)
+      .map(id => ({ id, tier: TIER.force }));
+    labelStore.reconcile(entries);
+    labelStore.finish(); // 主役はフェードさせず、それ以外は即時に消す
+    for (const { id } of entries) Object.assign(nodeObjs.get(id), { nudgeX: 0, nudgeY: 0 });
+    labelRects = new Map();
+  } else {
+    const candidates = [];
+    for (const [id, o] of nodeObjs) {
+      if (!(o.appear > 0.01) || !(o.tag.opacity >= 0.05)) continue;
+      const { m, s, hNat, depth } = measure(id, o);
+      if (!(depth > 0)) continue;
+      const node = projectWorld(o.group.position, W, H, camera.position, _camDir);
+      if (node.x < -32 || node.x > W + 32 || node.y < -32 || node.y > H + 32) continue;
+      const center = projectWorld(_labelPos, W, H, camera.position, _camDir);
+      const px = s / worldPerPx(depth);
+      candidates.push({
+        id, x: center.x, y: center.y, halfW: m.w * px / 2, halfH: m.h * px / 2,
+        hNat, depth, tier: o.tag.tier, degree: o.deg,
+        wasShown: labelStore.active.get(id)?.target === 1,
+      });
+    }
+    const { shown, placed } = layoutLabels(candidates, { width: W, height: H });
+    for (const { id, tier } of shown) {
+      const o = nodeObjs.get(id);
+      const at = placed.get(id);
+      o.nudgeX = at.dx;
+      o.nudgeY = at.dy;
+      at.tier = tier;
+    }
+    labelRects = placed;
+    labelStore.reconcile(shown);
+    pending = labelStore.step(dt, reducedMotion);
+  }
+
+  for (const [id, rec] of labelStore.active) {
+    const o = nodeObjs.get(id);
+    const { m, s, lift, depth } = measure(id, o);
+    const wpp = worldPerPx(Math.max(depth, 0.01));
+    o.label.scale.set(m.w * s, m.h * s, 1);
+    o.label.position.set(0, lift, 0)
+      .addScaledVector(_right, o.nudgeX * wpp)
+      .addScaledVector(_up, -o.nudgeY * wpp);
+    o.label.material.opacity = o.tag.opacity * rec.show;
+    o.label.visible = true;
+  }
+  return pending > 0;
 }
 
 // ---- フレーム処理（オンデマンド描画） ----
@@ -1810,6 +2119,9 @@ frame = (rawDt, takeInvalidation) => {
   if (camAnim) {
     dirty = true;
     perf.count('dirty.camAnim');
+    if (camAnim.type !== 'focus' && Guide.FULL_VIEW_MODES.has(cameraMode) && (!physicsFrozen || fitCheckPending)) {
+      Guide.retargetFitAnim(camAnim, fitPoints(), fitViewport());
+    }
     if (camAnim.type === 'focus' && activeCur) {
       const updated = computeStepCamera(camAnim.endPos);
       if (updated) {
@@ -1859,6 +2171,12 @@ frame = (rawDt, takeInvalidation) => {
     }
   }
   if (controls.update()) { dirty = true; perf.count('dirty.controls'); }
+  // 全景を保つ状態では、描画の前に実座標を検査してはみ出す分だけ距離を広げる
+  if (!camAnim && Guide.FULL_VIEW_MODES.has(cameraMode)
+    && (!physicsFrozen || fitCheckPending || autoRotateFade)) {
+    if (extendFit()) { dirty = true; perf.count('dirty.fit'); }
+  }
+  fitCheckPending = false;
   camera.updateMatrixWorld();
 
   // ここまでに届いた再描画要求は当該描画にまとめる
@@ -1898,10 +2216,13 @@ frame = (rawDt, takeInvalidation) => {
       const sp = projectWorld(p, W, H, camPos, _camDir);
       const pxR = worldRadiusToPx(worldR, sp.depth, H);
 
+      const m = labelMetrics.get(id);
       const labelWorld = _projVec.set(p.x, p.y + worldR + 1.5, p.z).clone();
+      const s = labelScale(m.h / worldPerPx(projectWorld(labelWorld, W, H, camPos, _camDir).depth));
+      labelWorld.y += (s - 1) * m.h / 2;
       const lp = projectWorld(labelWorld, W, H, camPos, _camDir);
-      const lw = worldRadiusToPx(o.label.scale.x * 0.5, lp.depth, H);
-      const lh = worldRadiusToPx(o.label.scale.y * 0.5, lp.depth, H);
+      const lw = worldRadiusToPx(m.w * s * 0.5, lp.depth, H);
+      const lh = worldRadiusToPx(m.h * s * 0.5, lp.depth, H);
       const labelRect = {
         left: lp.x - lw - 4,
         right: lp.x + lw + 4,
@@ -1961,6 +2282,13 @@ frame = (rawDt, takeInvalidation) => {
   camera.getWorldDirection(_camDir);
   let pendingNext = false;
   let activeSetChanged = false;
+  let dotsChanged = false;
+  let forceHits = false;
+  {
+    let hits = 0;
+    for (const o of nodeObjs.values()) if (o.searchHit && o.timeVisible) hits++;
+    forceHits = hits <= SEARCH_FORCE_MAX;
+  }
 
   for (const [id, o] of nodeObjs) {
     const target = guideState.active ? 1 : (o.timeVisible ? 1 : 0);
@@ -1981,62 +2309,59 @@ frame = (rawDt, takeInvalidation) => {
       const isProtag = id === activeCur.idA || id === activeCur.idB;
       if (isProtag) {
         o.group.visible = vis;
-        o.label.visible = vis;
         const boost = 1.35;
         const scaleCurve = reducedMotion ? 1 : easeOutBack(Math.min(o.appear, 1));
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve * boost, 0.0001));
         o.mesh.material.opacity = o.appear;
         o.mesh.material.emissiveIntensity = 0.65;
         if (o.glow) o.glow.material.opacity = 0.55 * o.appear;
-        o.label.position.y = o.baseR * boost + 1.5;
-        o.label.material.opacity = LABEL.full * o.appear;
+        o.tag = { y: o.baseR * boost + 1.5, opacity: LABEL.full * o.appear, tier: TIER.force };
         o.label.material.depthTest = false;
         o.label.renderOrder = 2;
+        const ai = nodeIndex.get(id) * 4 + 3;
+        if (dotColor.array[ai] !== 0) {
+          dotColor.array[ai] = 0;
+          dotsChanged = true;
+        }
       } else {
         let occluded = false;
         if (vis && focusInfo) {
           const sp = projectWorld(pos.get(id), W, H, camPos, _camDir);
-          const pxR = Math.max(worldRadiusToPx(o.baseR * (o.glow ? 1.8 : 1.15), sp.depth, H), 8);
-          occluded = Guide.isOccludingNode({ x: sp.x, y: sp.y, r: pxR, depth: sp.depth }, focusInfo);
+          occluded = Guide.isOccludingNode({ x: sp.x, y: sp.y, r: 2, depth: sp.depth }, focusInfo);
         }
-        o.group.visible = vis && !occluded;
-        o.label.visible = false;
-        if (o.group.visible) {
-          const scaleCurve = reducedMotion ? 1 : easeOutBack(Math.min(o.appear, 1));
-          o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve, 0.0001));
-          o.mesh.material.opacity = 0.08 * o.appear;
-          o.mesh.material.emissiveIntensity = 0.1;
-          if (o.glow) o.glow.material.opacity = 0.04 * o.appear;
+        o.group.visible = false;
+        o.tag.opacity = 0;
+        const ai = nodeIndex.get(id) * 4 + 3;
+        const alpha = Math.fround(vis && !occluded ? 0.45 * o.appear : 0);
+        if (dotColor.array[ai] !== alpha) {
+          dotColor.array[ai] = alpha;
+          dotsChanged = true;
         }
-        o.label.material.opacity = 0;
-        o.label.material.depthTest = true;
-        o.label.renderOrder = 0;
       }
     } else if (inGuideOverview) {
       o.group.visible = vis;
-      o.label.visible = vis;
       if (vis) {
         const scaleCurve = reducedMotion ? 1 : easeOutBack(Math.min(o.appear, 1));
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve, 0.0001));
         o.mesh.material.opacity = o.appear;
         o.mesh.material.emissiveIntensity = 0.22;
         if (o.glow) o.glow.material.opacity = 0.5 * o.appear;
-        o.label.position.y = o.baseR + 1.5;
-        o.label.material.opacity = labelOpacity({
-          major: o.major, deg: o.deg, dist: camera.position.distanceTo(o.group.position),
-          dim: 1, appear: o.appear, emphasis: 0,
-        });
+        o.tag = {
+          y: o.baseR + 1.5,
+          opacity: labelOpacity({
+            major: o.major, deg: o.deg, dist: camera.position.distanceTo(o.group.position),
+            dim: 1, appear: o.appear, emphasis: 0,
+          }),
+          tier: o.major ? TIER.major : TIER.normal,
+        };
         o.label.material.depthTest = true;
         o.label.renderOrder = 0;
       } else {
-        o.label.material.opacity = 0;
-        o.label.material.depthTest = true;
-        o.label.renderOrder = 0;
+        o.tag.opacity = 0;
       }
     } else {
       // 通常表示（origin/main と同じ規則 + 導入の強調）
       o.group.visible = vis;
-      o.label.visible = vis;
       if (vis) {
         const isIntroHighlight = id === introHighlightId && introPulse > 0;
         const boost = id === selectedId ? 1.45 : (isIntroHighlight ? 1 + 0.25 * introPulse : 1);
@@ -2050,22 +2375,31 @@ frame = (rawDt, takeInvalidation) => {
           o.glow.material.opacity = (isIntroHighlight ? 0.5 + 0.35 * introPulse : 0.5) * o.appear * o.dim;
         }
         const hovered = id === hoveredId, selected = id === selectedId;
-        o.label.position.y = o.baseR * boost + 1.5;
         const baseEmph = labelEmphasis({ hovered, selected, searchHit: o.searchHit, spawnLeft: o.spawnLeft });
         const emph = isIntroHighlight ? Math.max(baseEmph, introPulse) : baseEmph;
-        o.label.material.opacity = labelOpacity({
-          major: o.major, deg: o.deg, dist: camera.position.distanceTo(o.group.position),
-          dim: o.dim, appear: o.appear, emphasis: emph,
-        });
+        let tier = o.major ? TIER.major : TIER.normal;
+        if (o.searchHit || o.neighbor || o.spawnLeft > 0) tier = TIER.priority;
+        if (hovered || selected || isIntroHighlight || (o.searchHit && forceHits)) tier = TIER.force;
+        o.tag = {
+          y: o.baseR * boost + 1.5,
+          opacity: labelOpacity({
+            major: o.major, deg: o.deg, dist: camera.position.distanceTo(o.group.position),
+            dim: o.dim, appear: o.appear, emphasis: emph,
+          }),
+          tier,
+        };
         o.label.material.depthTest = !(hovered || selected || o.searchHit || (isIntroHighlight && introPulse > 0.3));
         o.label.renderOrder = hovered || selected ? 2 : (o.searchHit || isIntroHighlight ? 1 : 0);
       } else {
-        o.label.material.opacity = 0;
-        o.label.material.depthTest = true;
-        o.label.renderOrder = 0;
+        o.tag.opacity = 0;
       }
     }
   }
+  contextDots.visible = Boolean(inGuideFocus && activeCur);
+  if (dotsChanged || (contextDots.visible && !dotsWereVisible)) dotColor.needsUpdate = true;
+  dotsWereVisible = contextDots.visible;
+
+  if (updateLabels(Boolean(inGuideFocus && activeCur), activeCur, W, H, dt)) pendingNext = true;
 
   // 8. エッジ描画更新
   let passedPairs = null;
@@ -2079,8 +2413,9 @@ frame = (rawDt, takeInvalidation) => {
     }
   }
 
+  const edgeMode = inGuideFocus && activeCur ? 'focus' : (inGuideOverview ? 'overview' : 'normal');
   for (const rec of edgeObjs) {
-    const e = rec.line.userData.edge;
+    const e = rec.edge;
     const target = guideState.active ? 1 : (rec.timeVisible ? 1 : 0);
     if (reducedMotion) {
       rec.appear = target;
@@ -2089,29 +2424,18 @@ frame = (rawDt, takeInvalidation) => {
       if (Math.abs(target - rec.appear) < 0.005) rec.appear = target;
     }
     if (rec.appear !== target) pendingNext = true;
-    const st = EDGE_STYLES[e.type] ?? EDGE_STYLES[EDGE_DEFAULT];
-    const vis = rec.appear > 0.01;
-
-    if (inGuideFocus && activeCur) {
-      const isActiveEdge = (e.s === activeCur.idA && e.t === activeCur.idB)
-        || (e.s === activeCur.idB && e.t === activeCur.idA);
-      if (isActiveEdge) {
-        rec.line.visible = false;
-      } else if (passedPairs.has(`${e.s}|${e.t}`)) {
-        rec.line.visible = vis;
-        rec.line.material.opacity = 0.3 * rec.appear;
-      } else {
-        rec.line.visible = vis;
-        rec.line.material.opacity = 0.035 * rec.appear;
-      }
-    } else if (inGuideOverview) {
-      rec.line.visible = vis;
-      rec.line.material.opacity = Math.min(st.opacity * rec.appear, 1);
-    } else {
-      rec.line.visible = vis;
-      rec.line.material.opacity = Math.min(st.opacity * rec.appear * rec.dim, 1);
-    }
+    const focus = edgeMode === 'focus';
+    edgeBatches.get(rec.type).setAlpha(rec.slot, edgeAlphas({
+      mode: edgeMode,
+      opacity: EDGE_STYLES[rec.type].opacity,
+      appear: rec.appear,
+      dim: rec.dim,
+      active: focus && ((e.s === activeCur.idA && e.t === activeCur.idB)
+        || (e.s === activeCur.idB && e.t === activeCur.idA)),
+      passed: focus && passedPairs.has(`${e.s}|${e.t}`),
+    }));
   }
+  for (const batch of edgeBatches.values()) batch.flushAlphas();
 
   appearPending = pendingNext;
   if (activeSetChanged && !guideState.active) wakePhysics();

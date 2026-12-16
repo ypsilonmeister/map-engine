@@ -1,6 +1,7 @@
 // 色と線種の既定は各地図の config.js が持つ。配色はデータ側（palette.json →
 // data.json の palette）があれば applyPalette で上書きする。ここは受け渡しと変換だけ。
 import { GROUP_COLORS as _GC, EDGE_STYLES as _ES } from '../config.js';
+import { isTheme, themeVars } from './theme.js';
 
 export const GROUP_COLORS = _GC;
 export const EDGE_STYLES = _ES;
@@ -25,4 +26,17 @@ export function applyPalette(palette) {
     const c = parseHex(h);
     if (c !== null && EDGE_STYLES[t]) EDGE_STYLES[t].color = c;
   }
+}
+
+// 背景・霧・星・CSS 変数の元になる色。applyTheme が data.json の palette.theme で決める。
+export const THEME = { background: 0x070a14, stars: 0xcdd8ff };
+
+// theme が無い地図は style.css の既定値（現行の見た目）のまま何も書き換えない。
+export function applyTheme(theme, doc = globalThis.document) {
+  if (!isTheme(theme)) return;
+  for (const [k, v] of Object.entries(themeVars(theme))) doc.documentElement.style.setProperty(k, v);
+  THEME.background = parseHex(theme.background);
+  if (theme.stars === null) THEME.stars = null;
+  else if (parseHex(theme.stars) !== null) THEME.stars = parseHex(theme.stars);
+  doc.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme.background);
 }
