@@ -192,9 +192,12 @@ export function staticLayout(nodes, centers, { spacing = 7 } = {}) {
 /**
  * 動きを減らす設定に切り替えた時点で、まだ広がっていないノードの置き場所を決める（O(N + E)）。
  * settled は、物理の対象として凍結を経たノードの集合（出現で原点付近に戻したノードは外す）。
- * - 表示中ノードの半分以上が未収束（起動直後や、年代を大きく進めた直後）なら、全ノードを静止配置に置き換える（mode 'full'）。
+ * - 表示中ノードの半分以上、または全ノード（非表示を含む）の半分以上が未収束なら、全ノードを静止配置に
+ *   置き換える（mode 'full'）。起動直後、年代を大きく進めた直後、収束前に年代を戻して少数だけで凍結した後など。
  * - そうでなければ未収束ノードだけを、収束済みの隣接ノードの重心（なければ同じ分野の収束済みノードの重心、
- *   それもなければ静止配置の座標）の近くに、ノードごとに向きを変えた offset だけ離して置く（mode 'partial'）。
+ *   それもなければ静止配置の座標）を基点に置く（mode 'partial'）。同じ基点を使うノードが k 件あれば、
+ *   j 番目（0 始まり）を半径 offset·∛(j+1) の球殻に R2 列の向きで置き、半径 offset·∛k の球に一様に散らす
+ *   （同じ半径の球面に集めると、件数が多いと重なるため。隣接間隔はおおよそ offset 程度に保たれる）。
  * - 未収束ノードがなければ何もしない（mode 'none'）。
  * 非表示の未収束ノードも置き直す（動きを減らす設定では出現時に spawn しないため、そのまま再表示される）。
  *
@@ -212,7 +215,7 @@ export function reducedPlacement({
     visible++;
     if (!settled.has(n.id)) visibleUnsettled++;
   }
-  if (visible === 0 || visibleUnsettled * 2 >= visible) {
+  if (visible === 0 || visibleUnsettled * 2 >= visible || unsettled.length * 2 >= nodes.length) {
     return { mode: 'full', moves: new Map(staticPos) };
   }
 
@@ -232,7 +235,8 @@ export function reducedPlacement({
     groupSum.set(n.group, g);
   }
   const moves = new Map();
-  unsettled.forEach((n, idx) => {
+  const anchorCount = new Map(); // 基点ごとに何件置いたか
+  unsettled.forEach(n => {
     let base = null;
     let sx = 0, sy = 0, sz = 0, k = 0;
     for (const m of nbrs.get(n.id) ?? []) {
@@ -250,15 +254,19 @@ export function reducedPlacement({
       moves.set(n.id, { ...staticPos.get(n.id) });
       return;
     }
-    const u = (0.5 + (idx + 1) * R2_A1) % 1;
-    const v = (0.5 + (idx + 1) * R2_A2) % 1;
+    const key = `${base.x.toFixed(4)},${base.y.toFixed(4)},${base.z.toFixed(4)}`;
+    const j = anchorCount.get(key) ?? 0;
+    anchorCount.set(key, j + 1);
+    const r = offset * Math.cbrt(j + 1);
+    const u = (0.5 + (j + 1) * R2_A1) % 1;
+    const v = (0.5 + (j + 1) * R2_A2) % 1;
     const y = 1 - 2 * u;
     const rxy = Math.sqrt(Math.max(0, 1 - y * y));
     const phi = 2 * Math.PI * v;
     moves.set(n.id, {
-      x: base.x + offset * rxy * Math.cos(phi),
-      y: base.y + offset * y,
-      z: base.z + offset * rxy * Math.sin(phi),
+      x: base.x + r * rxy * Math.cos(phi),
+      y: base.y + r * y,
+      z: base.z + r * rxy * Math.sin(phi),
     });
   });
   return { mode: 'partial', moves };

@@ -381,3 +381,45 @@ test('reducedPlacement: 非表示の未収束ノードも置き直し、手が�
   assert.equal(r.mode, 'partial');
   assert.deepEqual(r.moves.get('C0'), { x: 0, y: 90, z: 0 });
 });
+
+test('reducedPlacement: 表示中の少数だけが収束済みでも、非表示を含めて半数以上が未収束なら全体を静止配置にする', () => {
+  // 様式マップの再現：最初の収束前に年代を最小へ戻し、表示中の3件だけで凍結した状態
+  const nodes = Array.from({ length: 423 }, (_, i) => ({ id: `n${i}`, group: i < 162 ? '絵画' : '建築' }));
+  const positions = new Map(nodes.map(n => [n.id, { x: 0.1, y: 0.2, z: 0.3 }]));
+  const staticPos = new Map(nodes.map((n, i) => [n.id, { x: i, y: 0, z: 0 }]));
+  const settled = new Set(['n0', 'n1', 'n2']);
+  const r = reducedPlacement({ nodes, edges: [], positions, settled, isVisible: id => settled.has(id), staticPos });
+  assert.equal(r.mode, 'full');
+});
+
+function minPairwise(points) {
+  let min = Infinity;
+  for (let i = 0; i < points.length; i++) {
+    for (let j = i + 1; j < points.length; j++) {
+      const a = points[i], b = points[j];
+      min = Math.min(min, Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z));
+    }
+  }
+  return min;
+}
+
+test('reducedPlacement: 同じ基点を使う多数の未収束ノードは重ならないよう件数に応じて散らす', () => {
+  // 収束済み: 分野 A 100件と分野 B 1件。未収束: 分野 B 40件（隣接なし・非表示）→ partial で B0 を基点にする
+  const nodes = [
+    ...Array.from({ length: 100 }, (_, i) => ({ id: `A${i}`, group: 'A' })),
+    ...Array.from({ length: 41 }, (_, i) => ({ id: `B${i}`, group: 'B' })),
+  ];
+  const positions = new Map(nodes.map((n, i) => [n.id, n.group === 'A' ? { x: 50 + (i % 10) * 8, y: Math.floor(i / 10) * 8, z: 0 } : { x: 0, y: 0, z: 0 }]));
+  positions.set('B0', { x: -60, y: 0, z: 0 });
+  const staticPos = new Map(nodes.map(n => [n.id, { x: 0, y: 0, z: 0 }]));
+  const settled = new Set([...nodes.filter(n => n.group === 'A').map(n => n.id), 'B0']);
+  const r = reducedPlacement({ nodes, edges: [], positions, settled, isVisible: id => settled.has(id), staticPos, offset: 6 });
+  assert.equal(r.mode, 'partial');
+  assert.equal(r.moves.size, 40);
+  const placed = [...r.moves.values()];
+  assert.ok(minPairwise([...placed, { x: -60, y: 0, z: 0 }]) > 4, `min ${minPairwise(placed)}`);
+  // 全体は基点の近くに収まる（半径 offset·∛k + 余裕）
+  for (const p of placed) assert.ok(Math.hypot(p.x + 60, p.y, p.z) <= 6 * Math.cbrt(40) + 1e-9);
+  // 収束済みは動かさない
+  for (const id of settled) assert.ok(!r.moves.has(id));
+});
