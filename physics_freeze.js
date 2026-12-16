@@ -127,49 +127,53 @@ const R2_A2 = 1 / (PLASTIC * PLASTIC);
 /**
  * 動きを減らす設定用の分野別静止配置（O(N)）。
  * 各分野のノードをデータ順の連番 i（0 始まり、個数 n）で、分野中心の周りの球の体積に一様に詰める。
- *   半径 r_i = R · ∛((i + 0.5) / n)、R = min(spacing · ∛n, maxRadius)
+ *   半径 r_i = R · ∛((i + 0.5) / n)、R = spacing · ∛n
  * で密度を一定にする（球面に並べて R ∝ ∛n とすると、ノード数が多い分野ほど間隔が狭くなるため）。
+ * spacing はおおよその隣接間隔の 1/1.6（既定 7 で約 11。物理のバネ自然長 15 に近い密度）。
  * 方向は R2 列で決め、半径の大小と方向が偏らないようにする。単独ノードは中心に置く。
  * 中心を持たない分野のノードは原点の周りに同じ規則で置く。
- * maxRadius は分野中心どうしの最短距離の 0.45 倍と absMaxRadius の小さい方。
+ * 分野どうしが重ならないよう、最大の分野の R が中心間（中心なしのノードがあれば原点も含む）の
+ * 最短距離の 0.45 倍に収まるまで、中心を原点から一様に遠ざける（縮めて詰めることはしない）。
  *
  * @param nodes [{ id, group }]
  * @param centers Map<group, {x,y,z}>
  * @returns Map<id, {x,y,z}>
  */
-export function staticLayout(nodes, centers, { spacing = 4, absMaxRadius = 35 } = {}) {
-  const pts = [...centers.values()];
-  let minDist = Infinity;
-  for (let i = 0; i < pts.length; i++) {
-    for (let j = i + 1; j < pts.length; j++) {
-      const d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y, pts[i].z - pts[j].z);
-      if (d < minDist) minDist = d;
-    }
-    // 中心なしのノードは原点に置くので、原点との距離も境界に含める
-    const d0 = Math.hypot(pts[i].x, pts[i].y, pts[i].z);
-    if (d0 > 0 && d0 < minDist) minDist = d0;
-  }
-  const maxRadius = Math.min(absMaxRadius, Number.isFinite(minDist) ? minDist * 0.45 : absMaxRadius);
-
+export function staticLayout(nodes, centers, { spacing = 7 } = {}) {
   const keyOf = n => (centers.has(n.group) ? n.group : null);
   const counts = new Map();
   for (const n of nodes) {
     const k = keyOf(n);
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
+  const pts = [...centers.keys()].filter(g => counts.has(g)).map(g => centers.get(g));
+  if (counts.has(null)) pts.push({ x: 0, y: 0, z: 0 });
+  let minDist = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    for (let j = i + 1; j < pts.length; j++) {
+      const d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y, pts[i].z - pts[j].z);
+      if (d > 0 && d < minDist) minDist = d;
+    }
+  }
+  let maxCount = 1;
+  for (const c of counts.values()) maxCount = Math.max(maxCount, c);
+  const needR = spacing * Math.cbrt(maxCount);
+  const scale = Number.isFinite(minDist) ? Math.max(1, needR / (0.45 * minDist)) : 1;
+
   const seen = new Map();
   const out = new Map();
   for (const n of nodes) {
     const k = keyOf(n);
-    const c = k === null ? { x: 0, y: 0, z: 0 } : centers.get(k);
+    const c0 = k === null ? { x: 0, y: 0, z: 0 } : centers.get(k);
+    const c = { x: c0.x * scale, y: c0.y * scale, z: c0.z * scale };
     const count = counts.get(k);
     const i = seen.get(k) ?? 0;
     seen.set(k, i + 1);
     if (count === 1) {
-      out.set(n.id, { x: c.x, y: c.y, z: c.z });
+      out.set(n.id, c);
       continue;
     }
-    const R = Math.min(spacing * Math.cbrt(count), maxRadius);
+    const R = spacing * Math.cbrt(count);
     const r = R * Math.cbrt((i + 0.5) / count);
     const u = (0.5 + (i + 1) * R2_A1) % 1;
     const v = (0.5 + (i + 1) * R2_A2) % 1;

@@ -195,7 +195,7 @@ test('staticLayout: 単独ノードは分野中心、中心のない分野は原
   assert.deepEqual(out.get('a1'), { x: 52, y: 0, z: 0 });
   for (const id of ['x1', 'x2']) {
     const p = out.get(id);
-    assert.ok(Math.hypot(p.x, p.y, p.z) < 52 * 0.45 + 1e-9);
+    assert.ok(Math.hypot(p.x, p.y, p.z) < 52 * 0.45);
   }
   assert.equal(out.size, 3);
 });
@@ -212,27 +212,36 @@ test('staticLayout: ノード数の多い分野でも間隔が狭くならない
   assert.ok(nearestSpacing(large) > 1.5, `min spacing ${nearestSpacing(large)}`);
 });
 
-test('staticLayout: 分野の領域半径は中心間距離の半分未満・35 以下に収まる', () => {
+function centroid(points) {
+  const c = { x: 0, y: 0, z: 0 };
+  for (const p of points) { c.x += p.x; c.y += p.y; c.z += p.z; }
+  return { x: c.x / points.length, y: c.y / points.length, z: c.z / points.length };
+}
+
+test('staticLayout: 大きな分野でも分野どうしが重ならない（中心を遠ざける）', () => {
   const centers = new Map([
     ['A', { x: 0, y: 52, z: 0 }],
     ['B', { x: 45, y: -26, z: 0 }],
     ['C', { x: -45, y: -26, z: 0 }],
   ]);
   const nodes = [];
-  for (const g of ['A', 'B', 'C']) for (let i = 0; i < 200; i++) nodes.push({ id: `${g}${i}`, group: g });
+  for (const [g, n] of [['A', 208], ['B', 158], ['C', 53]]) for (let i = 0; i < n; i++) nodes.push({ id: `${g}${i}`, group: g });
   const out = staticLayout(nodes, centers);
-  let minCenterDist = Infinity;
-  const cs = [...centers.values()];
+  const byGroup = g => nodes.filter(n => n.group === g).map(n => out.get(n.id));
+  const cs = ['A', 'B', 'C'].map(g => ({ g, c: centroid(byGroup(g)) }));
+  let minCentroidDist = Infinity;
   for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) {
-    minCenterDist = Math.min(minCenterDist, Math.hypot(cs[i].x - cs[j].x, cs[i].y - cs[j].y, cs[i].z - cs[j].z));
+    const a = cs[i].c, b = cs[j].c;
+    minCentroidDist = Math.min(minCentroidDist, Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z));
   }
-  for (const n of nodes) {
-    const c = centers.get(n.group);
-    const p = out.get(n.id);
-    const r = Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z);
-    assert.ok(r <= 35 + 1e-9);
-    assert.ok(r < minCenterDist / 2);
+  for (const { g, c } of cs) {
+    for (const p of byGroup(g)) {
+      assert.ok(Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z) < minCentroidDist / 2, g);
+    }
   }
+  // 小さな地図では中心を動かさない（縮めもしない）
+  const small = staticLayout([{ id: 'a', group: 'A' }, { id: 'b', group: 'B' }], centers);
+  assert.deepEqual(small.get('a'), { x: 0, y: 52, z: 0 });
 });
 
 test('staticLayout: 方向が半径の順序と偏らない（内側と外側で重心が中心付近）', () => {
