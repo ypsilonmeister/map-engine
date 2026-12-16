@@ -244,7 +244,8 @@ if (['display','drag','time','play','guide','runtime'].some(want)) {
 
   // 実行中に動きを減らす設定を有効化→解除
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await sleep(1500);
+  await page.waitForFunction(() => window.__mapPerf.snapshot().reducedMotion, null, { timeout: 30000 });
+  await sleep(1000);
   const r1 = await snap(page);
   log('実行中に動きを減らす: 凍結のまま', r1.physicsFrozen && r1.reducedMotion);
   node = await visibleNode(page);
@@ -256,7 +257,10 @@ if (['display','drag','time','play','guide','runtime'].some(want)) {
     const b = await snap(page); const d = diff(a, b);
     log('動きを減らす: 手動移動は同期のみ（物理なし）', (d.syncPositions ?? 0) > 0 && !d.stepPhysics && !b.scheduled, { diff: d });
   }
-  await act(page, '動きを減らすを解除→再収束', async () => { await page.emulateMedia({ reducedMotion: 'no-preference' }); }, { expectPhysics: true });
+  await act(page, '動きを減らすを解除→再収束', async () => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.waitForFunction(() => !window.__mapPerf.snapshot().reducedMotion, null, { timeout: 30000 });
+  }, { expectPhysics: true });
   }
   await ctx.close();
 }
