@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  layoutLabels, createLabelStore, stepLabelShow, labelScale, TIER,
+  layoutLabels, createLabelStore, stepLabelShow, labelScale, labelTier, forcesSearchHits, TIER,
 } from '../label_layout.js';
 import { createFrameScheduler, needsAnotherFrame } from '../physics_freeze.js';
 
@@ -249,4 +249,52 @@ test('言語切替は待機を捨てて使用中だけ作り直す', () => {
   assert.equal(store.idle.size, 0);
   assert.equal(store.active.size, 1);
   assert.equal(disposed.length, 2);
+});
+
+test('極端な拡大でも走査セル数は描画領域で抑えられ、画面内の衝突は残る', () => {
+  // レビューの再現値：約 431,936 × 39,627 CSS px
+  const huge = (id, over) => cand(id, 195, 361, { halfW: 215968, halfH: 19814, tier: TIER.force, ...over });
+  const perRect = (Math.ceil(390 / 64) + 2) * (Math.ceil(722 / 64) + 2);
+  const res = layoutLabels([
+    huge('a'), huge('b', { x: -900, y: 5000 }), cand('hidden', 100, 100, { tier: TIER.major }),
+  ], { ...view, near: 0.1, far: 4000 });
+  assert.ok(res.cellVisits <= 3 * perRect, `${res.cellVisits}`);
+  assert.deepEqual(ids(res), ['a', 'b']);
+  for (const [x, y] of [[1, 1], [389, 721]]) {
+    const r = layoutLabels([huge('a'), cand('c', x, y, { tier: TIER.major })], view);
+    assert.deepEqual(ids(r), ['a']);
+  }
+});
+
+test('near より手前と far より奥の深度は配置しない', () => {
+  const res = layoutLabels([
+    cand('near', 100, 100, { depth: 0.05, tier: TIER.force }),
+    cand('far', 200, 200, { depth: 5000, tier: TIER.force }),
+    cand('ok', 300, 300),
+  ], { ...view, near: 0.1, far: 4000 });
+  assert.deepEqual(ids(res), ['ok']);
+  assert.equal(res.placed.has('near'), false);
+});
+
+test('年代を戻した直後は、退場中の検索ヒットが現在の結果を押し出さない', () => {
+  const nodes = Array.from({ length: 400 }, (_, i) => ({
+    id: 'n' + String(i).padStart(3, '0'), searchHit: true, timeVisible: true,
+  }));
+  const store = createLabelStore({ create: id => id, dispose: () => {} });
+  const frame = () => {
+    const forceHits = forcesSearchHits(nodes);
+    const { shown } = layoutLabels(nodes.map((n, i) => cand(n.id, 30 + (i % 5) * 75, 20 + Math.floor(i / 5) * 25, {
+      tier: labelTier({ ...n, forceHits, spawnLeft: 0 }),
+    })), tall);
+    store.reconcile(shown);
+    store.step(1 / 60);
+    return shown;
+  };
+  for (let i = 0; i < 40; i++) frame();
+  // 末尾の3件だけが年代内に残る。退場中のノードも searchHit は真のまま
+  nodes.forEach((n, i) => { n.timeVisible = i >= 397; });
+  const shown = frame();
+  assert.equal(shown.filter(e => e.tier === TIER.force).length, 3);
+  for (const n of nodes.slice(397)) assert.equal(store.active.get(n.id)?.target, 1, n.id);
+  assert.ok(store.stats.maxActive <= 117);
 });

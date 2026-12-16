@@ -7,7 +7,7 @@ import { LABEL, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js'
 import { GROUP_COLORS, EDGE_STYLES, THEME, hexColor, applyPalette, applyTheme } from './map_style.js';
 import { createEdgeBatch } from './edge_batch.js';
 import { edgeAlphas, EDGE_WIDTH_DEFAULT } from './edge_style.js';
-import { layoutLabels, createLabelStore, labelScale, SEARCH_FORCE_MAX, TIER } from './label_layout.js';
+import { layoutLabels, createLabelStore, labelScale, labelTier, forcesSearchHits, TIER } from './label_layout.js';
 import * as CONFIG from '../config.js';
 import { presentGroups, spiralPoints } from './layout.js';
 import { resolveStartStory, resolveIntroHighlight } from './start_config.js';
@@ -1976,7 +1976,8 @@ function updateLabels(focus, activeCur, W, H, dt) {
     for (const [id, o] of nodeObjs) {
       if (!(o.appear > 0.01) || !(o.tag.opacity >= 0.05)) continue;
       const { m, s, hNat, depth } = measure(id, o);
-      if (!(depth > 0)) continue;
+      // 描画されない深度は投影しない
+      if (!(depth > camera.near && depth < camera.far)) continue;
       const node = projectWorld(o.group.position, W, H, camera.position, _camDir);
       if (node.x < -32 || node.x > W + 32 || node.y < -32 || node.y > H + 32) continue;
       const center = projectWorld(_labelPos, W, H, camera.position, _camDir);
@@ -1987,7 +1988,9 @@ function updateLabels(focus, activeCur, W, H, dt) {
         wasShown: labelStore.active.get(id)?.target === 1,
       });
     }
-    const { shown, placed } = layoutLabels(candidates, { width: W, height: H });
+    const { shown, placed } = layoutLabels(candidates, {
+      width: W, height: H, near: camera.near, far: camera.far,
+    });
     for (const { id, tier } of shown) {
       const o = nodeObjs.get(id);
       const at = placed.get(id);
@@ -2283,12 +2286,7 @@ frame = (rawDt, takeInvalidation) => {
   let pendingNext = false;
   let activeSetChanged = false;
   let dotsChanged = false;
-  let forceHits = false;
-  {
-    let hits = 0;
-    for (const o of nodeObjs.values()) if (o.searchHit && o.timeVisible) hits++;
-    forceHits = hits <= SEARCH_FORCE_MAX;
-  }
+  const forceHits = forcesSearchHits(nodeObjs.values());
 
   for (const [id, o] of nodeObjs) {
     const target = guideState.active ? 1 : (o.timeVisible ? 1 : 0);
@@ -2377,9 +2375,10 @@ frame = (rawDt, takeInvalidation) => {
         const hovered = id === hoveredId, selected = id === selectedId;
         const baseEmph = labelEmphasis({ hovered, selected, searchHit: o.searchHit, spawnLeft: o.spawnLeft });
         const emph = isIntroHighlight ? Math.max(baseEmph, introPulse) : baseEmph;
-        let tier = o.major ? TIER.major : TIER.normal;
-        if (o.searchHit || o.neighbor || o.spawnLeft > 0) tier = TIER.priority;
-        if (hovered || selected || isIntroHighlight || (o.searchHit && forceHits)) tier = TIER.force;
+        const tier = labelTier({
+          hovered, selected, intro: isIntroHighlight, searchHit: o.searchHit, timeVisible: o.timeVisible,
+          forceHits, neighbor: o.neighbor, spawnLeft: o.spawnLeft, major: o.major,
+        });
         o.tag = {
           y: o.baseR * boost + 1.5,
           opacity: labelOpacity({

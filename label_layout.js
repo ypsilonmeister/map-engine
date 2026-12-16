@@ -14,6 +14,22 @@ const GAP = 3;
 const CELL = 64;
 const SHOWN_BONUS = 1.5; // 同じ層の中で、前回表示していた候補を少し優先する
 
+/** 検索ヒットの強制表示は、年代内のヒット数で決める */
+export function forcesSearchHits(nodes) {
+  let hits = 0;
+  for (const o of nodes) if (o.searchHit && o.timeVisible) hits++;
+  return hits <= SEARCH_FORCE_MAX;
+}
+
+/** 通常表示でのラベルの層。年代外で退場中の検索ヒットは強制枠に入れない */
+export function labelTier({
+  hovered, selected, intro, searchHit, timeVisible, forceHits, neighbor, spawnLeft, major,
+}) {
+  if (hovered || selected || intro || (timeVisible && searchHit && forceHits)) return TIER.force;
+  if (searchHit || neighbor || spawnLeft > 0) return TIER.priority;
+  return major ? TIER.major : TIER.normal;
+}
+
 export function labelScale(hNat) {
   return Math.max(1, LABEL_MIN_PX / Math.max(hNat, 1e-6));
 }
@@ -26,14 +42,16 @@ function nudge(c, half, size) {
 
 /**
  * @param candidates [{ id, x, y, halfW, halfH, hNat, depth, tier, degree, wasShown }]
- * @returns { shown: [{id, tier}]（優先度順）, placed: Map<id, {dx, dy, rect}>（全候補） }
+ *   near / far はカメラの描画範囲。範囲外の深度の候補は描かれないので配置しない。
+ * @returns { shown: [{id, tier}]（優先度順）, placed: Map<id, {dx, dy, rect}>（全候補）, cellVisits }
  */
 export function layoutLabels(candidates, {
-  width, height, showMax = LABEL_SHOW_MAX, activeMax = LABEL_TEX_ACTIVE_MAX,
+  width, height, showMax = LABEL_SHOW_MAX, activeMax = LABEL_TEX_ACTIVE_MAX, near = 0, far = Infinity,
 }) {
   const placed = new Map();
   const list = [];
   for (const c of candidates) {
+    if (!(c.depth > near && c.depth < far)) continue;
     if (c.tier === TIER.normal && c.hNat < LABEL_CULL_PX) continue;
     const x = nudge(c.x, c.halfW, width);
     const y = nudge(c.y, c.halfH, height);
@@ -46,9 +64,18 @@ export function layoutLabels(candidates, {
     || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   const grid = new Map();
+  // 拡大すると矩形は画面の何百倍にもなるので、走査は画面と余白のセルに限る
+  const span = (lo, hi, size) => [
+    Math.floor((Math.max(lo, 0) - GAP) / CELL),
+    Math.floor((Math.min(hi, size) + GAP) / CELL),
+  ];
+  let cellVisits = 0;
   const cells = (r, fn) => {
-    for (let i = Math.floor((r.left - GAP) / CELL); i <= Math.floor((r.right + GAP) / CELL); i++) {
-      for (let j = Math.floor((r.top - GAP) / CELL); j <= Math.floor((r.bottom + GAP) / CELL); j++) {
+    const [i0, i1] = span(r.left, r.right, width);
+    const [j0, j1] = span(r.top, r.bottom, height);
+    for (let i = i0; i <= i1; i++) {
+      for (let j = j0; j <= j1; j++) {
+        cellVisits++;
         if (fn(i * 4096 + j)) return true;
       }
     }
@@ -76,7 +103,7 @@ export function layoutLabels(candidates, {
     add(rect);
     shown.push({ id: c.id, tier: c.tier });
   }
-  return { shown, placed };
+  return { shown, placed, cellVisits };
 }
 
 /** フェードの1ステップ。差が 0.005 未満になったら目標値に固定する。 */
