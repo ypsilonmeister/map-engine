@@ -45,6 +45,8 @@
 
 `config.js` に `export const EDGE_WIDTH = { base: 1.5, emphasis: 3 }`（CSS px）を置くと辺の太さを変えられます。`EDGE_STYLES[種別].width` はその種別の細線幅を上書きします。
 
+通常表示の線の不透明度は、`EDGE_STYLES[種別].opacity` に一律の倍率を掛けた値です。`config.js` に `export const EDGE_NORMAL_ALPHA_SCALE = 0.6`（既定 0.6、0〜1）を置くと倍率を変えられます。選択時の強調線とガイド表示の線には掛かりません。
+
 辺の描画は three の `LineMaterial` のシェーダを書き換えるため、各地図の importmap の `three@0.160.0` 固定が前提です。版を上げて目印が消えた場合は読み込み時に例外になります。
 
 ## 開発時の確認

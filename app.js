@@ -6,7 +6,7 @@ import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LABEL, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
 import { GROUP_COLORS, EDGE_STYLES, THEME, hexColor, applyPalette, applyTheme } from './map_style.js';
 import { createEdgeBatch } from './edge_batch.js';
-import { edgeAlphas, EDGE_WIDTH_DEFAULT } from './edge_style.js';
+import { edgeAlphas, EDGE_WIDTH_DEFAULT, resolveNormalAlphaScale } from './edge_style.js';
 import { layoutLabels, createLabelStore, labelScale, labelTier, forcesSearchHits, TIER } from './label_layout.js';
 import * as CONFIG from '../config.js';
 import { presentGroups, spiralPoints } from './layout.js';
@@ -395,6 +395,7 @@ contextDots.visible = false;
 scene.add(contextDots);
 
 const EDGE_WIDTH = { ...EDGE_WIDTH_DEFAULT, ...CONFIG.EDGE_WIDTH };
+const EDGE_NORMAL_ALPHA_SCALE = resolveNormalAlphaScale(CONFIG.EDGE_NORMAL_ALPHA_SCALE);
 const edgeType = e => (EDGE_STYLES[e.type] ? e.type : EDGE_DEFAULT);
 const edgeCounts = new Map();
 const edgeObjs = data.edges.map(e => {
