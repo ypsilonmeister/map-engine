@@ -45,3 +45,13 @@ MAP_BASE_URL=http://localhost:8000 node measure_idle.mjs new music-map 1 reduced
 
 変更版は「凍結・予約なし・自動回転なし」になるまで待ち、その後10秒間の差分を出す。比較元は `BASE_WAIT` ミリ秒待ってから同じ10秒差分を出す。
 ヘッドレス Chromium（SwiftShader）は数 fps しか出ず、物理時間は1フレーム 0.05 秒で頭打ちになる。そのため実時間の収束時刻は実機より長く出る。実機の目安は `physicsMs` で見る。
+
+## 操作シナリオ
+
+`interact.mjs` は変更版で、凍結後の各操作（カメラ・ホバー・検索・選択・種別・言語・ドラッグ・キャンセル・年代・再生・ガイド・動きを減らす設定の切替）が物理と描画を正しく再開し、再び静止するかを確かめる。結果は `OK`／`NG` の行と JSON で出る。`SECTIONS` で区間を選べる（`display,drag,time,play,guide,runtime,reduced,f4`）。
+
+```sh
+MAP_BASE_URL=http://localhost:8000 MAP_ROOT=<root> OUT_DIR=out node interact.mjs music-map
+```
+
+ヘッドレスでは主スレッドが詰まり、カメラ補間や `prefers-reduced-motion` の change イベントが実時間で遅れることがある。並列に動かすと待ち時間の判定が外れやすいので、地図は1つずつ流すのがよい。
