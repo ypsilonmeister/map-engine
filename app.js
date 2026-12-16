@@ -169,7 +169,9 @@ function computeStaticLayout() {
 const pos = new Map();
 {
   // 動きを減らす設定では、同期の1,200ステップの代わりに O(N) の分野別静止配置で始める
+  const t0 = performance.now();
   const initial = reducedMotion ? computeStaticLayout() : null;
+  if (initial) perf.count('layoutMs', performance.now() - t0);
   for (const n of data.nodes) {
     const p = initial?.get(n.id);
     pos.set(n.id, p

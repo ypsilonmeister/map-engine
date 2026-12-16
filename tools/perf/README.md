@@ -16,6 +16,8 @@
 | `guidePositionUpload` / `guideDistanceUpload` | ガイドの Line2 の同上 |
 | `computeLineDistances` / `lineDistanceAlloc` | 距離属性の生成（変更版は辺の生成時のみ） |
 | `physicsMs` | 積分した物理時間（ミリ秒） |
+| `layoutMs` / `settleMs` | 動きを減らす設定の起動時に、変更版は静止配置、比較元は同期 1,200 ステップにかかった実時間（ミリ秒） |
+| `dirty.*` | 変更版で描画した理由（座標同期・導入・カメラ補間・追従・OrbitControls・再描画要求・出現）の回数 |
 
 `marks.firstRender` は初回描画、`marks.freeze` / `marks.wake` は凍結・再開の時刻（`performance.now()`）。
 変更版の `snapshot()` には `physicsFrozen`、`scheduled`（rAF の予約があるか）、`autoRotate` も入る。
