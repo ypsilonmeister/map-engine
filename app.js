@@ -5,6 +5,9 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LABEL, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
 import { GROUP_COLORS, EDGE_STYLES, hexColor, applyPalette } from './map_style.js';
+import * as CONFIG from '../config.js';
+import { presentGroups, spiralPoints } from './layout.js';
+import { resolveStartStory, resolveIntroHighlight } from './start_config.js';
 import { EDGE_DEFAULT, EDGE_DIMMED } from '../config.js';
 import { STORIES, findEdgesBetween, validateStories } from '../stories.js';
 import * as Guide from './guide.js';
@@ -23,13 +26,14 @@ import { getLang, onLangChange } from './lang.js';
 import {
   t,
   typeLabel,
-  groupLabel,
+  groupDisplayName,
   confLabel,
   nodeText,
   edgeBasis,
   localizeStories,
 } from './i18n.js';
 
+const MAX_PIXEL_RATIO = 2;
 const data = await (await fetch('data.json')).json();
 applyPalette(data.palette);
 let lang = getLang();
@@ -45,6 +49,13 @@ const storiesValid = storyErrors.length === 0;
 if (!storiesValid) {
   console.error('Story validation failed:', storyErrors);
 }
+
+const startStoryId = resolveStartStory(STORIES, storiesValid, CONFIG.START_STORY);
+const introHighlightId = resolveIntroHighlight({
+  stories: STORIES, storiesValid, startStoryId,
+  configured: CONFIG.INTRO_HIGHLIGHT_NODE,
+  hasNode: id => byId.has(id),
+});
 
 // ---- DOM 参照 ----
 const controlsEl = document.getElementById('controls');
@@ -80,7 +91,21 @@ const guidePause = document.getElementById('guidePause');
 const guideNext = document.getElementById('guideNext');
 const guideExit = document.getElementById('guideExit');
 const guideLive = document.getElementById('guideLive');
-const storyTabs = [...document.querySelectorAll('.story-tab')];
+// 旧 index.html に固定のタブが残っていても、現在のストーリーだけを表示する。
+const storyContainer = document.querySelector('.guide-stories');
+for (const tab of storyContainer.querySelectorAll('.story-tab')) tab.remove();
+const storyTabs = [];
+for (const story of Array.isArray(stories) ? stories : []) {
+  if (typeof story?.id !== 'string' || !story.id.trim()) continue;
+  const tab = document.createElement('button');
+  tab.type = 'button';
+  tab.className = 'story-tab';
+  tab.dataset.story = story.id;
+  tab.setAttribute('aria-pressed', 'false');
+  tab.textContent = story.id;
+  storyContainer.insertBefore(tab, guideStepMeta);
+  storyTabs.push(tab);
+}
 const settingsBtn = document.getElementById('settingsBtn');
 
 // 読込・照合完了に応じて開始ボタンを有効化／エラー表示
@@ -101,13 +126,15 @@ let reducedMotion = reducedQuery.matches;
 let physicsFrozen = false;
 
 // ---- レイアウト: 分野クラスタ中心は引き戻しの目標として球面上に置く ----
-const groupNames = Object.keys(GROUP_COLORS);
+const groupNames = presentGroups(Object.keys(GROUP_COLORS), data.nodes);
 const groupCenter = new Map();
+const centers = spiralPoints(groupNames.length);
 groupNames.forEach((g, i) => {
-  const y = 1 - (i / Math.max(groupNames.length - 1, 1)) * 2;
-  const r = Math.sqrt(Math.max(0, 1 - y * y));
-  const theta = i * 2.399963; // 黄金角
-  groupCenter.set(g, new THREE.Vector3(Math.cos(theta) * r, y, Math.sin(theta) * r).multiplyScalar(52));
+  if (GROUP_COLORS[g] == null || CONFIG.GROUP_LABELS[g] == null) {
+    console.warn('Missing group color or label:', g);
+  }
+  const { x, y, z } = centers[i];
+  groupCenter.set(g, new THREE.Vector3(x, y, z).multiplyScalar(52));
 });
 const pos = new Map();
 for (const n of data.nodes) {
@@ -117,7 +144,7 @@ const vel = new Map(data.nodes.map(n => [n.id, new THREE.Vector3()]));
 
 // ---- シーン ----
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(devicePixelRatio);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
 stage.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x070a14);
@@ -277,10 +304,11 @@ for (const e of data.edges) {
 const legend = document.getElementById('legend');
 function renderLegend() {
   legend.innerHTML = '';
-  for (const [g, col] of Object.entries(GROUP_COLORS)) {
+  for (const g of groupNames) {
+    const col = GROUP_COLORS[g] ?? 0xffffff;
     const s = document.createElement('span');
     s.className = 'chip';
-    s.innerHTML = `<span class="sw" style="background:${hexColor(col)}"></span>${escHtml(groupLabel(lang, g))}`;
+    s.innerHTML = `<span class="sw" style="background:${hexColor(col)}"></span>${escHtml(groupDisplayName(lang, g))}`;
     legend.appendChild(s);
   }
   for (const [typeKey, st] of Object.entries(EDGE_STYLES)) {
@@ -393,7 +421,7 @@ function applyTime({ suppressSpawn = false } = {}) {
 // ---- 導入 (#intro) ----
 let introOpen = true;
 let introElapsed = 0;
-let introB2Active = reducedMotion;
+let introHighlightActive = reducedMotion;
 
 if (reducedMotion) {
   introEl.classList.add('intro-compact', 'intro-ready');
@@ -402,14 +430,14 @@ if (reducedMotion) {
 function dismissIntro() {
   if (!introOpen) return;
   introOpen = false;
-  introB2Active = false;
+  introHighlightActive = false;
   introEl.hidden = true;
 }
 
 introExploreBtn.addEventListener('click', dismissIntro);
 introStartBtn.addEventListener('click', () => {
   dismissIntro();
-  startGuide('S1', introStartBtn);
+  startGuide(startStoryId, introStartBtn);
 });
 
 slider.addEventListener('input', () => { dismissIntro(); prologueYear = null; applyTime(); });
@@ -745,7 +773,7 @@ function renderGuideUI() {
 }
 
 function startGuide(storyId, triggerEl) {
-  if (!storiesValid) return;
+  if (!storiesValid || !startStoryId) return;
   dismissIntro();
 
   if (!guideState.active) {
@@ -873,7 +901,7 @@ guideBtn.addEventListener('click', () => {
     }
     return;
   }
-  startGuide('S1', guideBtn);
+  startGuide(startStoryId, guideBtn);
 });
 overviewBtn.addEventListener('click', onOverviewClick);
 for (const tab of storyTabs) {
@@ -1068,7 +1096,9 @@ const ray = new THREE.Raycaster();
 let downX = 0, downY = 0;
 renderer.domElement.addEventListener('pointerdown', ev => {
   dismissIntro();
-  downX = ev.clientX; downY = ev.clientY;
+  if (ev.isPrimary) {
+    downX = ev.clientX; downY = ev.clientY;
+  }
 });
 renderer.domElement.addEventListener('wheel', dismissIntro, { passive: true });
 
@@ -1097,7 +1127,7 @@ function renderDetail(n) {
     <p>${escHtml(nt.desc)}</p>
     ${nt.epoch ? `<p class="epoch">📖 ${escHtml(nt.epoch)}</p>` : ''}
     ${nt.nobel ? `<p class="nobel">🏅 ${escHtml(nt.nobel)}</p>` : ''}
-    <p>${escHtml(t(lang, 'detailFieldLine', nt.field, groupLabel(lang, n.group)))}<br>
+    <p>${escHtml(t(lang, 'detailFieldLine', nt.field, groupDisplayName(lang, n.group)))}<br>
     ${escHtml(t(lang, 'detailYearLine', yearLabel, conf))}<br>${escHtml(t(lang, 'detailSourceLine', nt.source, n.id))}</p>
     <p>${escHtml(t(lang, 'detailRelHeading', Boolean(rel)))}</p><ul>${rel}</ul>
     <div id="wikiSection" class="wiki"></div>`;
@@ -1267,6 +1297,7 @@ function syncPositions() {
     attr.setXYZ(0, a.x, a.y, a.z);
     attr.setXYZ(1, b.x, b.y, b.z);
     attr.needsUpdate = true;
+    rec.line.geometry.computeBoundingSphere();
     if (rec.line.material.isLineDashedMaterial) rec.line.computeLineDistances();
   }
 }
@@ -1309,7 +1340,7 @@ reducedQuery.addEventListener('change', ev => {
     controls.autoRotate = false;
     if (introOpen) {
       introEl.classList.add('intro-compact', 'intro-ready');
-      introB2Active = true;
+      introHighlightActive = true;
     }
     if (!physicsFrozen) settleAndFreezePhysics();
     if (camAnim) {
@@ -1330,6 +1361,8 @@ reducedQuery.addEventListener('change', ev => {
 });
 
 // ---- ノードのドラッグ ----
+let dragPointerId = null;
+let dragStartX = 0, dragStartY = 0;
 let dragCandidate = null;
 let dragMoved = false;
 const dragPlane = new THREE.Plane();
@@ -1345,9 +1378,18 @@ function dragPoint(ev) {
   return ray.ray.intersectPlane(dragPlane, dragHit) ? dragHit : null;
 }
 stage.addEventListener('pointerdown', ev => {
-  if (guideState.active) return; // ガイド中はノードドラッグ無効
+  if (guideState.active || dragPointerId !== null) return;
   const n = pickNode(ev);
   if (!n) return;
+  dragPointerId = ev.pointerId;
+  dragStartX = ev.clientX;
+  dragStartY = ev.clientY;
+  try {
+    renderer.domElement.setPointerCapture(ev.pointerId);
+  } catch (err) {
+    // キャプチャが取れない場合も window で終了イベントを受け取る。
+    console.warn('Pointer capture unavailable:', err);
+  }
   dragCandidate = n.id;
   dragMoved = false;
   dragSample = null;
@@ -1361,9 +1403,9 @@ stage.addEventListener('pointerdown', ev => {
   else dragOffset.set(0, 0, 0);
 }, true);
 window.addEventListener('pointermove', ev => {
-  if (!dragCandidate) return;
+  if (ev.pointerId !== dragPointerId) return;
   if (!dragMoved) {
-    if (Math.hypot(ev.clientX - downX, ev.clientY - downY) <= 5) return;
+    if (Math.hypot(ev.clientX - dragStartX, ev.clientY - dragStartY) <= 5) return;
     dragMoved = true;
     dragId = dragCandidate;
     renderer.domElement.style.cursor = 'grabbing';
@@ -1381,10 +1423,11 @@ window.addEventListener('pointermove', ev => {
   p.lerp(target, 0.55);
   if (physicsFrozen) syncPositions();
 });
-window.addEventListener('pointerup', () => {
+function endDrag({ inertia }) {
+  if (dragPointerId === null) return;
   if (dragId) {
     const v = vel.get(dragId);
-    if (reducedMotion || physicsFrozen) {
+    if (!inertia || reducedMotion || physicsFrozen) {
       v.set(0, 0, 0);
     } else {
       v.copy(dragVel);
@@ -1392,13 +1435,46 @@ window.addEventListener('pointerup', () => {
       const cap = PHYS.maxSpeed * 1.2;
       if (sp > cap) v.multiplyScalar(cap / sp);
     }
-    dragId = null;
-    renderer.domElement.style.cursor = '';
   }
+  // 通常の pointerup に続く lostpointercapture で慣性を消さないよう先に解除する。
+  const pointerId = dragPointerId;
+  dragPointerId = null;
+  dragId = null;
   dragCandidate = null;
   dragMoved = false;
+  dragSample = null;
   controls.enabled = true;
+  const canvas = renderer.domElement;
+  canvas.style.cursor = '';
+  if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
+}
+window.addEventListener('pointerup', ev => {
+  if (ev.pointerId === dragPointerId) endDrag({ inertia: true });
 });
+function cancelDrag(ev) {
+  if (ev.pointerId === dragPointerId) endDrag({ inertia: false });
+}
+window.addEventListener('pointercancel', cancelDrag);
+renderer.domElement.addEventListener('lostpointercapture', cancelDrag);
+window.addEventListener('blur', () => endDrag({ inertia: false }));
+
+if (new URLSearchParams(location.search).has('engineDebug')) {
+  window.__mapEngineDebug = Object.freeze({
+    nodeScreenPos(id) {
+      const point = pos.get(id)?.clone().project(camera);
+      if (!point) return null;
+      const r = renderer.domElement.getBoundingClientRect();
+      return { x: r.left + (1 + point.x) * r.width / 2, y: r.top + (1 - point.y) * r.height / 2 };
+    },
+    nodeWorldPos(id) {
+      const p = pos.get(id);
+      return p ? { x: p.x, y: p.y, z: p.z } : null;
+    },
+    dragState() {
+      return { candidate: dragCandidate, dragId, pointerId: dragPointerId, moved: dragMoved, controlsEnabled: controls.enabled };
+    },
+  });
+}
 
 // ---- ガイド描画ヘルパー（Line2・投影・遮蔽・タグ） ----
 const _projVec = new THREE.Vector3();
@@ -1502,7 +1578,7 @@ renderer.setAnimationLoop(() => {
     introElapsed += realDt;
     if (introElapsed >= 2.4 && !introEl.classList.contains('intro-compact')) {
       introEl.classList.add('intro-compact');
-      introB2Active = true;
+      introHighlightActive = true;
     }
     if (introElapsed >= 3.0 && !introEl.classList.contains('intro-ready')) {
       introEl.classList.add('intro-ready');
@@ -1638,18 +1714,18 @@ renderer.setAnimationLoop(() => {
     edgeTagEl.hidden = true;
   }
 
-  // B2 の導入ハイライト強度（0..1）
-  let b2Pulse = 0;
-  if (introB2Active && !guideState.active && !selectedId) {
+  // 導入ハイライト強度（0..1）
+  let introPulse = 0;
+  if (introHighlightId !== null && introHighlightActive && !guideState.active && !selectedId) {
     if (reducedMotion) {
-      b2Pulse = 1;
+      introPulse = 1;
     } else {
       const pt = introElapsed - 2.4;
       if (pt >= 0 && pt <= 3.2) {
         // 1.6秒周期でゆっくり2回明滅（0.625 Hz）
-        b2Pulse = 0.5 - 0.5 * Math.cos(Math.PI * 2 * (pt / 1.6));
+        introPulse = 0.5 - 0.5 * Math.cos(Math.PI * 2 * (pt / 1.6));
       } else if (pt > 3.2) {
-        b2Pulse = 0.35; // 2回強めた後は穏やかに静止強調
+        introPulse = 0.35; // 2回強めた後は穏やかに静止強調
       }
     }
   }
@@ -1727,31 +1803,31 @@ renderer.setAnimationLoop(() => {
         o.label.renderOrder = 0;
       }
     } else {
-      // 通常表示（origin/main と同じ規則 + 導入の B2 強調）
+      // 通常表示（origin/main と同じ規則 + 導入の強調）
       o.group.visible = vis;
       o.label.visible = vis;
       if (vis) {
-        const isIntroB2 = id === 'B2' && b2Pulse > 0;
-        const boost = id === selectedId ? 1.45 : (isIntroB2 ? 1 + 0.25 * b2Pulse : 1);
+        const isIntroHighlight = id === introHighlightId && introPulse > 0;
+        const boost = id === selectedId ? 1.45 : (isIntroHighlight ? 1 + 0.25 * introPulse : 1);
         const scaleCurve = reducedMotion ? 1 : easeOutBack(Math.min(o.appear, 1));
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve * boost, 0.0001));
         o.mesh.material.opacity = o.appear * o.dim;
         o.mesh.material.emissiveIntensity = id === selectedId
           ? 0.75
-          : (isIntroB2 ? 0.22 + 0.58 * b2Pulse : 0.22);
+          : (isIntroHighlight ? 0.22 + 0.58 * introPulse : 0.22);
         if (o.glow) {
-          o.glow.material.opacity = (isIntroB2 ? 0.5 + 0.35 * b2Pulse : 0.5) * o.appear * o.dim;
+          o.glow.material.opacity = (isIntroHighlight ? 0.5 + 0.35 * introPulse : 0.5) * o.appear * o.dim;
         }
         const hovered = id === hoveredId, selected = id === selectedId;
         o.label.position.y = o.baseR * boost + 1.5;
         const baseEmph = labelEmphasis({ hovered, selected, searchHit: o.searchHit, spawnLeft: o.spawnLeft });
-        const emph = isIntroB2 ? Math.max(baseEmph, b2Pulse) : baseEmph;
+        const emph = isIntroHighlight ? Math.max(baseEmph, introPulse) : baseEmph;
         o.label.material.opacity = labelOpacity({
           major: o.major, deg: o.deg, dist: camera.position.distanceTo(o.group.position),
           dim: o.dim, appear: o.appear, emphasis: emph,
         });
-        o.label.material.depthTest = !(hovered || selected || o.searchHit || (isIntroB2 && b2Pulse > 0.3));
-        o.label.renderOrder = hovered || selected ? 2 : (o.searchHit || isIntroB2 ? 1 : 0);
+        o.label.material.depthTest = !(hovered || selected || o.searchHit || (isIntroHighlight && introPulse > 0.3));
+        o.label.renderOrder = hovered || selected ? 2 : (o.searchHit || isIntroHighlight ? 1 : 0);
       } else {
         o.label.material.opacity = 0;
         o.label.material.depthTest = true;

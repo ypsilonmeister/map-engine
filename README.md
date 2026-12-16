@@ -21,3 +21,15 @@
 | 音楽の関連地図 | [music-map](https://github.com/ypsilonmeister/music-map) | https://ypsilonmeister.github.io/music-map/ | 221ノード・290エッジ |
 
 各地図の CI は checkout（submodules: true）のうえで `python3 engine/build_data.py` を実行し、再生成した data.json がコミット済みのものと一致することを検査します。
+
+## 地図ごとの導入設定
+
+各地図の `config.js` から次の定数を任意で export できます。
+
+- `START_STORY` は導入とガイドの両ボタンから開くストーリーの ID です。省略時や未登録の ID を指定したときは、検証済みの `STORIES` の先頭を使います。
+- `INTRO_HIGHLIGHT_NODE` は導入で強調するノードの ID です。省略時は開始ストーリーの先頭ノードを使い、`null` で強調を無効にします。ストーリーの検証に失敗した場合はガイドを無効にし、明示指定した実在ノードだけを強調します。
+
+## 開発時の確認
+
+- エンジン直下で `node --test tests/*.test.mjs`、各地図のルートで `node engine/tests/og_check.mjs <リポジトリ名>` を実行します。
+- 地図の URL に `?engineDebug` を付けたときだけ、`window.__mapEngineDebug` の `nodeScreenPos(id)`（ビューポート内の CSS px）、`nodeWorldPos(id)`、`dragState()` で座標とドラッグ状態を読み取れます。

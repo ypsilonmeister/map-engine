@@ -45,6 +45,12 @@ export function groupLabel(lang, group) {
   return GROUP_LABELS[group][lang];
 }
 
+// 凡例と詳細ではラベル未登録の分野も表示する。
+export function groupDisplayName(lang, group) {
+  assertLang(lang);
+  return GROUP_LABELS[group]?.[lang] ?? String(group);
+}
+
 export function confLabel(lang, conf) {
   assertLang(lang);
   if (!Object.hasOwn(CONF_LABELS, conf)) {
