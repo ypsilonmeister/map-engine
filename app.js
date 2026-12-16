@@ -1041,6 +1041,18 @@ async function fetchWikiByTitle(title, reqLang = 'ja') {
   }
   return { status: 'notfound' };
 }
+// 検索の最上位が別記事でも表示してしまう事故（磔理論→死刑等）を防ぐ。
+// ノード名から種別接尾辞と括弧類を落とした形と、記事題名が一致するときだけ採用する。
+function wikiTitleMatches(nodeName, pageTitle) {
+  const norm = (v) => String(v || '')
+    .replace(/（[^）]*）$/, '')
+    .replace(/[『』「」]/g, '')
+    .replace(/[\s_]/g, '')
+    .toLowerCase();
+  const core = norm(nodeName);
+  return core.length > 0 && core === norm(pageTitle);
+}
+
 async function fetchWikiBySearch(n) {
   const api = 'https://ja.wikipedia.org/w/api.php?action=query&generator=search'
     + '&gsrsearch=' + encodeURIComponent(n.name)
@@ -1052,7 +1064,7 @@ async function fetchWikiBySearch(n) {
   const pages = json && json.query && json.query.pages
     ? Object.values(json.query.pages).sort((a, b) => (a.index ?? 99) - (b.index ?? 99)) : [];
   const page = pages[0];
-  if (page && page.extract) {
+  if (page && page.extract && wikiTitleMatches(n.name, page.title)) {
     return {
       status: 'found', extract: page.extract, url: page.fullurl,
       thumb: page.thumbnail ? page.thumbnail.source : null,
