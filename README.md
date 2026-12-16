@@ -10,6 +10,7 @@
 - map_style.js: 色・線種の受け渡し（実体は config.js）
 - stories_lib.js: ストーリー検証（各地図の stories.js はデータのみ）
 - build_data.py: CSV → data.json 生成（CWD の map_config.json を読む。各地図側の palette.json を検証し、分野色・線種色を data.json の palette として埋め込む）
+- physics_freeze.js: 物理の収束凍結・オンデマンド描画の予約・動きを減らす設定の静止配置・辺バッファ更新・計測カウンタ（純関数）
 - style.css / label_opacity.js
 
 ## 使っているリポジトリ
@@ -34,3 +35,4 @@
 
 - エンジン直下で `node --test tests/*.test.mjs`、各地図のルートで `node engine/tests/og_check.mjs <リポジトリ名>` を実行します。
 - 地図の URL に `?engineDebug` を付けたときだけ、`window.__mapEngineDebug` の `nodeScreenPos(id)`（ビューポート内の CSS px）、`nodeWorldPos(id)`、`dragState()` で座標とドラッグ状態を読み取れます。
+- 地図の URL に `?perf=1` を付けたときだけ、`window.__mapPerf.snapshot()` で物理・同期・描画・バッファ更新の累積回数を読み取れます。手順と比較元用パッチは `tools/perf/` にあります。

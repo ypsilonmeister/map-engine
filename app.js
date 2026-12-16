@@ -24,6 +24,16 @@ import {
 } from './epoch.js';
 import { getLang, onLangChange } from './lang.js';
 import {
+  FREEZE,
+  coolingHeat,
+  updateCalm,
+  needsAnotherFrame,
+  createFrameScheduler,
+  staticLayout,
+  writeSegment,
+  createPerf,
+} from './physics_freeze.js';
+import {
   t,
   typeLabel,
   groupDisplayName,
@@ -123,7 +133,24 @@ if (storiesValid) {
 // ---- 動きを減らす設定 ----
 const reducedQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 let reducedMotion = reducedQuery.matches;
-let physicsFrozen = false;
+// 動きを減らす設定では最初から静止配置で凍結する。通常時は収束判定で凍結する。
+let physicsFrozen = reducedMotion;
+let frozenOnce = false; // 通常時に一度でも収束凍結したか（自動回転の終了と F4 の判断に使う）
+let calmTime = 0;       // 最大速度が閾値以下で続いた物理時間
+let sinceWake = 0;      // 最後に物理を起こしてからの物理時間（冷却に使う）
+
+// 計測用カウンタ（?perf=1 のときだけ有効。window.__mapPerf.snapshot() で取得）
+const perf = createPerf(new URLSearchParams(location.search).get('perf') === '1', () => performance.now());
+
+// 描画予約（requestAnimationFrame を高々1件）。初回の resize()/setupSlider() より先に用意する。
+let frame = () => false;
+const scheduler = createFrameScheduler({
+  requestFrame: cb => requestAnimationFrame(cb),
+  cancelFrame: h => cancelAnimationFrame(h),
+  isHidden: () => document.hidden,
+});
+scheduler.setFrame((dt, take) => frame(dt, take));
+function invalidate() { scheduler.invalidate(); }
 
 // ---- レイアウト: 分野クラスタ中心は引き戻しの目標として球面上に置く ----
 const groupNames = presentGroups(Object.keys(GROUP_COLORS), data.nodes);
@@ -136,9 +163,19 @@ groupNames.forEach((g, i) => {
   const { x, y, z } = centers[i];
   groupCenter.set(g, new THREE.Vector3(x, y, z).multiplyScalar(52));
 });
+function computeStaticLayout() {
+  return staticLayout(data.nodes, groupCenter);
+}
 const pos = new Map();
-for (const n of data.nodes) {
-  pos.set(n.id, new THREE.Vector3().randomDirection().multiplyScalar(Math.random() * 3));
+{
+  // 動きを減らす設定では、同期の1,200ステップの代わりに O(N) の分野別静止配置で始める
+  const initial = reducedMotion ? computeStaticLayout() : null;
+  for (const n of data.nodes) {
+    const p = initial?.get(n.id);
+    pos.set(n.id, p
+      ? new THREE.Vector3(p.x, p.y, p.z)
+      : new THREE.Vector3().randomDirection().multiplyScalar(Math.random() * 3));
+  }
 }
 const vel = new Map(data.nodes.map(n => [n.id, new THREE.Vector3()]));
 
@@ -152,7 +189,14 @@ scene.fog = new THREE.FogExp2(0x070a14, 0.0013);
 const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 4000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.autoRotate = !reducedMotion;
-controls.autoRotateSpeed = 0.55;
+const AUTO_ROTATE_SPEED = 0.55;
+const AUTO_ROTATE_FADE_SEC = 0.8;
+controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
+// 自動回転は最初の収束凍結で（速度を落としてから）終了し、以後は復活させない
+let autoRotateFade = null; // { elapsed }
+function autoRotateAllowed(wanted) {
+  return Boolean(wanted && !reducedMotion && !frozenOnce);
+}
 
 // 主役の辺（Line2 を1本だけ使い回す）
 const guideLineGeo = new LineGeometry();
@@ -293,7 +337,12 @@ for (const e of data.edges) {
     ? new THREE.LineDashedMaterial({ ...opts, dashSize: st.dash[0], gapSize: st.dash[1] })
     : new THREE.LineBasicMaterial(opts);
   const line = new THREE.Line(geo, mat);
-  if (st.dash) line.computeLineDistances();
+  if (st.dash) {
+    // 距離属性は生成時に1度だけ確保し、以後は writeSegment で直接書き換える
+    line.computeLineDistances();
+    perf.count('computeLineDistances');
+    perf.count('lineDistanceAlloc');
+  }
   line.userData.edge = e;
   line.visible = false;
   scene.add(line);
@@ -388,10 +437,12 @@ function applyTime({ suppressSpawn = false } = {}) {
   const q = searchBox.value.trim().toLowerCase();
   const nbrs = selectedId ? neighborSet(selectedId) : null;
   let shown = 0;
+  let visibilityChanged = false;
   for (const n of data.nodes) {
     const o = nodeObjs.get(n.id);
     const wasVisible = o.timeVisible;
     o.timeVisible = nodeVisible(n);
+    if (o.timeVisible !== wasVisible) visibilityChanged = true;
     if (o.timeVisible && !wasVisible && simStarted && !suppressSpawn && !reducedMotion && !guideState.active) {
       spawnNode(n);
       o.spawnLeft = LABEL.spawnHold;
@@ -415,7 +466,10 @@ function applyTime({ suppressSpawn = false } = {}) {
   timeLabel.textContent = labelText;
   slider.setAttribute('aria-valuetext', labelText);
   countLabel.textContent = t(lang, 'countLabel', shown, data.nodes.length);
+  // 物理の対象（timeVisible）が増減したときだけ物理を起こす。検索・種別・選択は再描画のみ。
+  if (visibilityChanged && simStarted) wakePhysics();
   simStarted = true;
+  invalidate();
 }
 
 // ---- 導入 (#intro) ----
@@ -432,6 +486,7 @@ function dismissIntro() {
   introOpen = false;
   introHighlightActive = false;
   introEl.hidden = true;
+  invalidate();
 }
 
 introExploreBtn.addEventListener('click', dismissIntro);
@@ -643,8 +698,9 @@ function moveCameraTo(goal, { type, instant = false, restoreAutoRotate = false }
     controls.target.copy(goal.target);
     if (endOff.x === 0 && endOff.y === 0) clearViewOffsetNow();
     else applyViewOffset(endOff.x, endOff.y);
-    if (type === 'restore') controls.autoRotate = Boolean(restoreAutoRotate && !reducedMotion);
+    if (type === 'restore') controls.autoRotate = autoRotateAllowed(restoreAutoRotate);
     controls.update();
+    invalidate();
     return;
   }
   camAnim = {
@@ -659,6 +715,7 @@ function moveCameraTo(goal, { type, instant = false, restoreAutoRotate = false }
     endOffset: endOff,
     restoreAutoRotate,
   };
+  invalidate();
 }
 
 function focusCurrentStep({ instant = false } = {}) {
@@ -708,6 +765,7 @@ function announceStep() {
 }
 
 function renderGuideUI() {
+  invalidate();
   const active = guideState.active;
   document.body.classList.toggle('guide-active', active);
   controlsEl.inert = active;
@@ -781,7 +839,7 @@ function startGuide(storyId, triggerEl) {
     if (camAnim && camAnim.type === 'restore') {
       camera.position.copy(camAnim.endPos);
       controls.target.copy(camAnim.endTarget);
-      controls.autoRotate = Boolean(camAnim.restoreAutoRotate && !reducedMotion);
+      controls.autoRotate = autoRotateAllowed(camAnim.restoreAutoRotate);
       clearViewOffsetNow();
       camAnim = null;
       controls.update();
@@ -796,9 +854,13 @@ function startGuide(storyId, triggerEl) {
     settingsBtn.setAttribute('aria-expanded', 'false');
     guideReturnFocusEl = triggerEl ?? guideBtn;
     controls.autoRotate = false;
+    autoRotateFade = null;
   }
 
+  const wasActive = guideState.active;
   guideState = Guide.start(guideState, stories, storyId);
+  // ガイド中は全ノードが物理の対象になるため、開始時に再開する
+  if (!wasActive && guideState.active) wakePhysics();
   renderGuideUI();
   announceStep();
   focusCurrentStep();
@@ -856,6 +918,7 @@ function onOverviewClick() {
     moveCameraToOverview();
   } else {
     controls.autoRotate = false;
+    autoRotateFade = null;
     moveCameraToOverview();
   }
 }
@@ -867,6 +930,7 @@ function exitGuide() {
   clearViewOffsetNow();
   renderGuideUI();
   applyTime({ suppressSpawn: true });
+  wakePhysics(); // 物理の対象を通常（年代で表示中のノード）に戻す
 
   if (savedBeforeGuide) {
     const snap = savedBeforeGuide;
@@ -938,6 +1002,7 @@ window.addEventListener('keydown', ev => {
 // カメラ手動操作の検知
 controls.addEventListener('start', () => {
   controls.autoRotate = false;
+  autoRotateFade = null;
   if (camAnim) {
     camAnim = null;
   }
@@ -950,8 +1015,12 @@ controls.addEventListener('start', () => {
   }
 });
 
+// カメラ操作（OrbitControls の変化）は再描画のみ。辺の座標には触れない。
+controls.addEventListener('change', invalidate);
+
 // リサイズ・パネルサイズ変化
 function resize() {
+  invalidate();
   const w = Math.max(stage.clientWidth, 1);
   const h = Math.max(stage.clientHeight, 1);
   renderer.setSize(w, h);
@@ -1157,18 +1226,21 @@ renderer.domElement.addEventListener('click', ev => {
 let hoverPointer = null;
 let pointerButtons = 0;
 let hoveredId = null;
+// ホバーは移動・離脱・解除のたびに再描画を要求する（判定は描画フレーム内）
 renderer.domElement.addEventListener('pointermove', ev => {
   if (ev.pointerType === 'touch') { hoverPointer = null; return; }
   hoverPointer = { clientX: ev.clientX, clientY: ev.clientY };
   pointerButtons = ev.buttons;
+  if (!guideState.active) invalidate();
 });
 renderer.domElement.addEventListener('pointerdown', ev => {
   if (ev.pointerType === 'touch') hoverPointer = null;
   else pointerButtons = ev.buttons;
+  invalidate();
 });
-window.addEventListener('pointerup', ev => { pointerButtons = ev.buttons; });
-renderer.domElement.addEventListener('pointerleave', () => { hoverPointer = null; });
-renderer.domElement.addEventListener('pointercancel', () => { hoverPointer = null; pointerButtons = 0; });
+window.addEventListener('pointerup', ev => { pointerButtons = ev.buttons; invalidate(); });
+renderer.domElement.addEventListener('pointerleave', () => { hoverPointer = null; invalidate(); });
+renderer.domElement.addEventListener('pointercancel', () => { hoverPointer = null; pointerButtons = 0; invalidate(); });
 
 updatePlayBtnUI();
 setupSlider();
@@ -1182,7 +1254,7 @@ onLangChange(nextLang => {
   }
   renderLegend();
   updatePlayBtnUI();
-  applyTime({ suppressSpawn: true });
+  applyTime({ suppressSpawn: true }); // ラベル差し替えの再描画もここで要求される
   if (selectedId && byId.has(selectedId)) {
     const n = byId.get(selectedId);
     renderDetail(n);
@@ -1216,15 +1288,45 @@ const PHYS = {
   maxSpeed: 70,
 };
 const force = new Map(data.nodes.map(n => [n.id, new THREE.Vector3()]));
-function physActive(n, forceAll = false) {
-  if (forceAll || guideState.active) return true;
+function physActive(n) {
+  if (guideState.active) return true;
   const o = nodeObjs.get(n.id);
   return o.timeVisible || o.appear > 0.02;
 }
+
+// 座標（pos）を書き換えたノード。syncPositions はここに載ったノードだけを見る。
+const movedIds = new Set();
+function markMoved(id) { movedIds.add(id); }
+
+// 収束凍結：全速度をゼロにして物理を止める。最後の移動分は当該フレームで同期・描画される。
+function freezePhysics() {
+  for (const v of vel.values()) v.set(0, 0, 0);
+  physicsFrozen = true;
+  calmTime = 0;
+  perf.mark('freeze');
+  if (!reducedMotion && !frozenOnce) {
+    frozenOnce = true;
+    // 通常起動の自動回転は最初の凍結で終える（急に止めず、速度を落としてから止める）
+    if (controls.autoRotate) autoRotateFade = { elapsed: 0 };
+  }
+}
+// 物理の再開：連続時間をリセットし、通常時のみ凍結を解除してフレームを要求する。
+// 出現やリリースで設定した速度は消さない。
+function wakePhysics() {
+  calmTime = 0;
+  sinceWake = 0;
+  if (!reducedMotion && physicsFrozen) {
+    physicsFrozen = false;
+    perf.mark('wake');
+  }
+  invalidate();
+}
+
 function spawnNode(n) {
   const p = pos.get(n.id);
   const off = new THREE.Vector3().randomDirection().multiplyScalar(Math.random() * 3);
   p.copy(off);
+  markMoved(n.id);
   const dir = off.length() > 0.5 ? off.clone().normalize() : new THREE.Vector3().randomDirection();
   dir.add(new THREE.Vector3().randomDirection().multiplyScalar(0.6)).normalize();
   vel.get(n.id).copy(dir.multiplyScalar(18 + Math.random() * 14));
@@ -1237,17 +1339,23 @@ function spawnNode(n) {
   }
 }
 let dragId = null;
-function stepPhysics(dt, forceAll = false) {
+const activeNodes = [];
+// 1サブステップ積分し、対象ノードの速度制限後の最大速度を返す（対象ゼロなら 0）。
+// heat は冷却係数（1 = 通常）。力に掛け、下がった分だけ減衰を強める。
+function stepPhysics(dt, heat = 1) {
+  perf.count('stepPhysics');
   const nodes = data.nodes;
-  for (const n of nodes) force.get(n.id).set(0, 0, 0);
-  for (let i = 0; i < nodes.length; i++) {
-    const a = nodes[i];
-    if (!physActive(a, forceAll)) continue;
+  activeNodes.length = 0;
+  for (const n of nodes) {
+    force.get(n.id).set(0, 0, 0);
+    if (physActive(n)) activeNodes.push(n);
+  }
+  for (let i = 0; i < activeNodes.length; i++) {
+    const a = activeNodes[i];
     const pa = pos.get(a.id);
     const fa = force.get(a.id);
-    for (let j = i + 1; j < nodes.length; j++) {
-      const b = nodes[j];
-      if (!physActive(b, forceAll)) continue;
+    for (let j = i + 1; j < activeNodes.length; j++) {
+      const b = activeNodes[j];
       const pb = pos.get(b.id);
       const dx = pa.x - pb.x, dy = pa.y - pb.y, dz = pa.z - pb.z;
       const d2 = dx * dx + dy * dy + dz * dz;
@@ -1259,7 +1367,7 @@ function stepPhysics(dt, forceAll = false) {
     }
   }
   for (const e of data.edges) {
-    if (!physActive(byId.get(e.s), forceAll) || !physActive(byId.get(e.t), forceAll)) continue;
+    if (!physActive(byId.get(e.s)) || !physActive(byId.get(e.t))) continue;
     const pa = pos.get(e.s), pb = pos.get(e.t);
     const dx = pb.x - pa.x, dy = pb.y - pa.y, dz = pb.z - pa.z;
     const d = Math.max(Math.sqrt(dx * dx + dy * dy + dz * dz), 0.01);
@@ -1268,9 +1376,10 @@ function stepPhysics(dt, forceAll = false) {
     fa.x += dx * f; fa.y += dy * f; fa.z += dz * f;
     fb.x -= dx * f; fb.y -= dy * f; fb.z -= dz * f;
   }
-  const dampF = Math.exp(-PHYS.damping * dt);
-  for (const n of nodes) {
-    if (!physActive(n, forceAll)) continue;
+  const dampF = Math.exp(-(PHYS.damping + (1 - heat) * FREEZE.coolExtraDamping) * dt);
+  const fScale = dt * heat;
+  let maxSp = 0;
+  for (const n of activeNodes) {
     const p = pos.get(n.id), v = vel.get(n.id), f = force.get(n.id);
     const c = groupCenter.get(n.group);
     if (c) {
@@ -1280,46 +1389,58 @@ function stepPhysics(dt, forceAll = false) {
     }
     f.x -= p.x * PHYS.centerPull; f.y -= p.y * PHYS.centerPull; f.z -= p.z * PHYS.centerPull;
     if (n.id === dragId) { v.set(0, 0, 0); continue; }
-    v.addScaledVector(f, dt);
+    v.addScaledVector(f, fScale);
     v.multiplyScalar(dampF);
-    const sp = v.length();
-    if (sp > PHYS.maxSpeed) v.multiplyScalar(PHYS.maxSpeed / sp);
-    p.addScaledVector(v, dt);
+    let sp = v.length();
+    if (sp > PHYS.maxSpeed) { v.multiplyScalar(PHYS.maxSpeed / sp); sp = PHYS.maxSpeed; }
+    if (sp > maxSp) maxSp = sp;
+    if (sp > 0 && dt > 0) {
+      p.addScaledVector(v, dt);
+      movedIds.add(n.id);
+    }
   }
+  return maxSp;
 }
 
+// 移動候補のうち実際に表示座標が変わったノードの group と、その端点を持つ辺だけを更新する。
+// 非表示の辺にも反映して再表示時のずれを防ぐ。破線の距離属性は生成時の配列に直接書く。
+const _changedIds = new Set();
 function syncPositions() {
-  for (const n of data.nodes) nodeObjs.get(n.id).group.position.copy(pos.get(n.id));
+  if (movedIds.size === 0) return false;
+  perf.count('syncPositions');
+  _changedIds.clear();
+  for (const id of movedIds) {
+    const g = nodeObjs.get(id).group;
+    const p = pos.get(id);
+    if (!g.position.equals(p)) {
+      g.position.copy(p);
+      _changedIds.add(id);
+    }
+  }
+  movedIds.clear();
+  if (_changedIds.size === 0) return false;
   for (const rec of edgeObjs) {
     const e = rec.line.userData.edge;
-    const a = pos.get(e.s), b = pos.get(e.t);
-    const attr = rec.line.geometry.attributes.position;
-    attr.setXYZ(0, a.x, a.y, a.z);
-    attr.setXYZ(1, b.x, b.y, b.z);
-    attr.needsUpdate = true;
-    rec.line.geometry.computeBoundingSphere();
-    if (rec.line.material.isLineDashedMaterial) rec.line.computeLineDistances();
+    if (!_changedIds.has(e.s) && !_changedIds.has(e.t)) continue;
+    const geo = rec.line.geometry;
+    const posAttr = geo.attributes.position;
+    const distAttr = geo.attributes.lineDistance ?? null;
+    const { posChanged, distChanged } = writeSegment(
+      posAttr.array, distAttr ? distAttr.array : null, pos.get(e.s), pos.get(e.t));
+    if (posChanged) {
+      posAttr.needsUpdate = true;
+      geo.computeBoundingSphere();
+      perf.count('edgePositionUpload');
+    }
+    if (distChanged) {
+      distAttr.needsUpdate = true;
+      perf.count('edgeDistanceUpload');
+    }
   }
+  return true;
 }
 
-function settleAndFreezePhysics() {
-  for (let i = 0; i < 1200; i++) stepPhysics(1 / 60, true);
-  for (const v of vel.values()) v.set(0, 0, 0);
-  physicsFrozen = true;
-  for (const o of nodeObjs.values()) {
-    o.appear = (guideState.active || o.timeVisible) ? 1 : 0;
-    o.spawnLeft = 0;
-  }
-  for (const rec of edgeObjs) {
-    rec.appear = (guideState.active || rec.timeVisible) ? 1 : 0;
-  }
-  syncPositions();
-}
-
-// 初期カメラ配置（reducedMotion なら先に一括計算して静止配置）
-if (reducedMotion) {
-  settleAndFreezePhysics();
-}
+// 初期カメラ配置（動きを減らす設定では静止配置の全点から全景を求める）
 {
   const initW = Math.max(stage.clientWidth, 1);
   const initH = Math.max(stage.clientHeight, 1);
@@ -1330,6 +1451,7 @@ if (reducedMotion) {
   camera.position.set(ov.position.x, ov.position.y, ov.position.z);
   controls.target.set(ov.target.x, ov.target.y, ov.target.z);
   controls.update();
+  invalidate();
 }
 
 // 動きを減らす設定の動的切替
@@ -1338,15 +1460,30 @@ reducedQuery.addEventListener('change', ev => {
   guideState = Guide.setReduced(guideState, reducedMotion);
   if (reducedMotion) {
     controls.autoRotate = false;
+    autoRotateFade = null;
+    controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
     if (introOpen) {
       introEl.classList.add('intro-compact', 'intro-ready');
       introHighlightActive = true;
     }
-    if (!physicsFrozen) settleAndFreezePhysics();
+    // 一度も収束していない（原点付近に固まっている）なら静止配置に即座に置き換える。
+    // 収束済みなら現在位置を保持する。
+    if (!physicsFrozen && !frozenOnce) {
+      const layout = computeStaticLayout();
+      for (const [id, p] of layout) {
+        pos.get(id).set(p.x, p.y, p.z);
+        markMoved(id);
+      }
+    }
+    for (const v of vel.values()) v.set(0, 0, 0);
+    physicsFrozen = true;
+    calmTime = 0;
+    for (const o of nodeObjs.values()) o.spawnLeft = 0;
     if (camAnim) {
       camera.position.copy(camAnim.endPos);
       controls.target.copy(camAnim.endTarget);
       applyViewOffset(camAnim.endOffset.x, camAnim.endOffset.y);
+      if (camAnim.type === 'restore') clearViewOffsetNow();
       camAnim = null;
       controls.update();
     }
@@ -1354,10 +1491,18 @@ reducedQuery.addEventListener('change', ev => {
       renderGuideUI();
       if (!guideState.overview) focusCurrentStep({ instant: true });
     }
+    invalidate();
   } else {
-    physicsFrozen = false;
+    // 解除時は現在位置から通常の収束判定を再開する
+    wakePhysics();
     if (guideState.active) renderGuideUI();
   }
+});
+
+// タブ非表示で描画予約を解除し、復帰時は時計をリセットして再描画する
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) scheduler.suspend();
+  else scheduler.resume();
 });
 
 // ---- ノードのドラッグ ----
@@ -1396,6 +1541,7 @@ stage.addEventListener('pointerdown', ev => {
   dragVel.set(0, 0, 0);
   controls.enabled = false;
   controls.autoRotate = false;
+  autoRotateFade = null;
   const camDir = camera.getWorldDirection(new THREE.Vector3());
   dragPlane.setFromNormalAndCoplanarPoint(camDir, pos.get(n.id));
   const hit = dragPoint(ev);
@@ -1421,7 +1567,9 @@ window.addEventListener('pointermove', ev => {
   }
   dragSample = { p: target.clone(), t: now };
   p.lerp(target, 0.55);
-  if (physicsFrozen) syncPositions();
+  markMoved(dragId);
+  // 5 px を超えて動かしたときに初めて物理を起こす（動きを減らす設定では同期のみ）
+  wakePhysics();
 });
 function endDrag({ inertia }) {
   if (dragPointerId === null) return;
@@ -1435,6 +1583,7 @@ function endDrag({ inertia }) {
       const cap = PHYS.maxSpeed * 1.2;
       if (sp > cap) v.multiplyScalar(cap / sp);
     }
+    wakePhysics();
   }
   // 通常の pointerup に続く lostpointercapture で慣性を消さないよう先に解除する。
   const pointerId = dragPointerId;
@@ -1501,23 +1650,26 @@ function worldRadiusToPx(worldR, depth, H) {
   return (worldR / (depth * tanHalf)) * (H * 0.5);
 }
 
-function updateGuideLine(idA, idB, type) {
+// 線種・太さ・破線の設定（種別が変わったときだけマテリアルを更新する）
+function setGuideLineStyle(type) {
+  if (guideLineType === type) return;
   const st = EDGE_STYLES[type] ?? EDGE_STYLES[EDGE_DEFAULT];
-  if (guideLineType !== type) {
-    guideLineType = type;
-    guideLineMat.color.setHex(st.color);
-    guideLineMat.linewidth = st.guideWidth ?? 4;
-    if (st.guideDash) {
-      guideLineMat.dashed = true;
-      guideLineMat.dashSize = st.guideDash[0];
-      guideLineMat.gapSize = st.guideDash[1];
-      guideLineMat.dashScale = 1;
-    } else {
-      guideLineMat.dashed = false;
-    }
-    guideLineMat.needsUpdate = true;
+  guideLineType = type;
+  guideLineMat.color.setHex(st.color);
+  guideLineMat.linewidth = st.guideWidth ?? 4;
+  if (st.guideDash) {
+    guideLineMat.dashed = true;
+    guideLineMat.dashSize = st.guideDash[0];
+    guideLineMat.gapSize = st.guideDash[1];
+    guideLineMat.dashScale = 1;
+  } else {
+    guideLineMat.dashed = false;
   }
+  guideLineMat.needsUpdate = true;
+}
 
+// 主役ペアの切り詰め後の線分を求め、変化した座標・距離だけを共有バッファに反映する
+function updateGuideLineVerts(idA, idB) {
   const pA = pos.get(idA);
   const pB = pos.get(idB);
   const rA = nodeObjs.get(idA).baseR * 1.35;
@@ -1532,61 +1684,127 @@ function updateGuideLine(idA, idB, type) {
     _startPt.copy(pA);
     _endPt.copy(pB);
   }
-  const segLen = _startPt.distanceTo(_endPt);
-
-  // 既存バッファ配列を直接書き換えて毎フレームのアロケーションを避ける
-  const startAttr = guideLineGeo.attributes.instanceStart;
-  const endAttr = guideLineGeo.attributes.instanceEnd;
-  startAttr.setXYZ(0, _startPt.x, _startPt.y, _startPt.z);
-  endAttr.setXYZ(0, _endPt.x, _endPt.y, _endPt.z);
-  startAttr.data.needsUpdate = true;
-  if (endAttr.data !== startAttr.data) endAttr.data.needsUpdate = true;
-
-  const distStart = guideLineGeo.attributes.instanceDistanceStart;
-  const distEnd = guideLineGeo.attributes.instanceDistanceEnd;
-  if (distStart && distEnd) {
-    distStart.setX(0, 0);
-    distEnd.setX(0, segLen);
-    distStart.data.needsUpdate = true;
-    if (distEnd.data !== distStart.data) distEnd.data.needsUpdate = true;
+  // instanceStart/End は1本の InstancedInterleavedBuffer [sx,sy,sz,ex,ey,ez] を共有する。
+  // 距離も [start,end] の共有バッファ。どちらも初期化時に1度だけ確保済み。
+  const posBuf = guideLineGeo.attributes.instanceStart.data;
+  const distBuf = guideLineGeo.attributes.instanceDistanceStart?.data ?? null;
+  const { posChanged, distChanged } = writeSegment(posBuf.array, distBuf ? distBuf.array : null, _startPt, _endPt);
+  if (posChanged) {
+    posBuf.needsUpdate = true;
+    perf.count('guidePositionUpload');
   }
+  if (distChanged) {
+    distBuf.needsUpdate = true;
+    perf.count('guideDistanceUpload');
+  }
+}
 
+function updateGuideLine(idA, idB, type) {
+  setGuideLineStyle(type);
+  updateGuideLineVerts(idA, idB);
   guideLine.visible = true;
 }
 
-// ---- アニメーションループ ----
-const clock = new THREE.Clock();
+// ---- フレーム処理（オンデマンド描画） ----
 function easeOutBack(x) {
   const c1 = 1.2, c3 = c1 + 1;
   return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
 }
 
-renderer.setAnimationLoop(() => {
-  const rawDt = clock.getDelta();
-  const dt = Math.min(rawDt, 0.05);     // 物理シミュレーション用（低FPSでも発散させない）
-  const realDt = Math.min(rawDt, 0.25); // 演出・カメラ補間・自動送り用（実時間どおり、タブ裏では進まない）
+const INTRO_COMPACT_SEC = 2.4;
+const INTRO_READY_SEC = 3.0;
+const INTRO_PULSE_END_SEC = INTRO_COMPACT_SEC + 3.2; // 強調2周期の後、静止値に落ちるまで
+let appearPending = true; // ノード・辺の appear が目標値に未到達、または spawnLeft が残る
+let renderedOnce = false;
 
-  // 1. 物理更新
-  if (!physicsFrozen) {
+function introAnimating() {
+  return introOpen && !reducedMotion && introElapsed <= INTRO_PULSE_END_SEC;
+}
+// ガイドの自動送りを待つ間だけ時計を進める（最終ステップ・停止・全景では止める）
+function guideClockRunning() {
+  if (!guideState.active || guideState.paused || guideState.overview) return false;
+  const story = Guide.getStory(stories, guideState.storyId);
+  return Boolean(story) && guideState.step < Guide.storyStepCount(story) - 1;
+}
+function keepAnimating() {
+  return needsAnotherFrame({
+    physicsRunning: !physicsFrozen,
+    cameraAnimating: camAnim !== null,
+    autoRotating: controls.autoRotate,
+    appearPending,
+    introAnimating: introAnimating(),
+    guideClockRunning: guideClockRunning(),
+  });
+}
+
+if (perf.enabled) {
+  window.__mapPerf = {
+    snapshot: () => perf.snapshot({
+      scheduled: scheduler.scheduled,
+      physicsFrozen,
+      frozenOnce,
+      calmTime,
+      autoRotate: controls.autoRotate,
+      reducedMotion,
+      nodes: data.nodes.length,
+      edges: data.edges.length,
+      threshold: FREEZE.speedThreshold,
+      holdSec: FREEZE.holdSec,
+    }),
+    // 計測スクリプト用：ノードの座標と画面位置（ドラッグ・ホバーの再現に使う）
+    pos: id => pos.get(id)?.toArray() ?? null,
+    screenOf: id => {
+      const p = pos.get(id);
+      if (!p) return null;
+      const v = p.clone().project(camera);
+      const r = renderer.domElement.getBoundingClientRect();
+      return {
+        x: r.left + (v.x * 0.5 + 0.5) * r.width,
+        y: r.top + (-v.y * 0.5 + 0.5) * r.height,
+        visible: nodeObjs.get(id).group.visible,
+      };
+    },
+  };
+}
+
+frame = (rawDt, takeInvalidation) => {
+  perf.count('frame');
+  const dt = Math.min(rawDt, 0.05);     // 物理シミュレーション用（低FPSでも発散させない）
+  const realDt = Math.min(rawDt, 0.25); // 演出・カメラ補間・自動送り用（休止・タブ復帰の初回は 0）
+  let dirty = false;
+
+  // 1. 物理更新と収束判定
+  if (!physicsFrozen && dt > 0) {
     const sub = 2, sdt = dt / sub;
-    for (let s = 0; s < sub; s++) stepPhysics(sdt);
-    syncPositions();
+    const m1 = stepPhysics(sdt, coolingHeat(sinceWake + sdt));
+    const m2 = stepPhysics(sdt, coolingHeat(sinceWake + dt));
+    sinceWake += dt;
+    perf.count('physicsMs', dt * 1000);
+    perf.speed(Math.max(m1, m2));
+    // ドラッグ中は起こし続ける（冷却もしない）
+    if (dragId !== null) sinceWake = 0;
+    const res = updateCalm(calmTime, { maxSpeeds: [m1, m2], dt, interrupted: dragId !== null });
+    calmTime = res.calm;
+    if (res.freeze) freezePhysics();
   }
+  // 座標が変わったノードと辺だけを同期（凍結したフレームの最後の移動分もここで反映）
+  if (syncPositions()) dirty = true;
 
   // 2. 起動導入タイマー（通常モード）
-  if (introOpen && !reducedMotion) {
+  if (introAnimating()) {
+    dirty = true;
     introElapsed += realDt;
-    if (introElapsed >= 2.4 && !introEl.classList.contains('intro-compact')) {
+    if (introElapsed >= INTRO_COMPACT_SEC && !introEl.classList.contains('intro-compact')) {
       introEl.classList.add('intro-compact');
       introHighlightActive = true;
     }
-    if (introElapsed >= 3.0 && !introEl.classList.contains('intro-ready')) {
+    if (introElapsed >= INTRO_READY_SEC && !introEl.classList.contains('intro-ready')) {
       introEl.classList.add('intro-ready');
     }
   }
 
-  // 3. ガイド自動送り（タブ非表示中は rAF が止まるため進まない）
-  if (guideState.active && !guideState.paused && !guideState.overview) {
+  // 3. ガイド自動送り（時計だけ進むフレームは描画しない）
+  if (guideClockRunning()) {
     const prevStep = guideState.step;
     guideState = Guide.tick(guideState, stories, realDt);
     if (guideState.step !== prevStep) {
@@ -1596,12 +1814,13 @@ renderer.setAnimationLoop(() => {
     }
   }
 
-  // 4. カメラ補間・追従
+  // 4. カメラ補間・追従・自動回転
   const inGuideFocus = guideState.active && !guideState.overview;
   const inGuideOverview = guideState.active && guideState.overview;
   const activeCur = inGuideFocus ? getActiveStoryAndStep() : null;
 
   if (camAnim) {
+    dirty = true;
     if (camAnim.type === 'focus' && activeCur) {
       const updated = computeStepCamera(camAnim.endPos);
       if (updated) {
@@ -1625,7 +1844,7 @@ renderer.setAnimationLoop(() => {
         prevFocusMid.copy(pos.get(activeCur.idA)).add(pos.get(activeCur.idB)).multiplyScalar(0.5);
       } else if (finished.type === 'restore') {
         clearViewOffsetNow();
-        controls.autoRotate = Boolean(finished.restoreAutoRotate && !reducedMotion);
+        controls.autoRotate = autoRotateAllowed(finished.restoreAutoRotate);
       }
     }
   } else if (inGuideFocus && guideTrackFocus && activeCur) {
@@ -1635,11 +1854,27 @@ renderer.setAnimationLoop(() => {
       camera.position.add(_deltaMid);
       controls.target.add(_deltaMid);
       prevFocusMid.copy(_midPt);
+      dirty = true;
     }
   }
 
-  controls.update();
+  if (autoRotateFade) {
+    autoRotateFade.elapsed += realDt;
+    const ft = Math.min(autoRotateFade.elapsed / AUTO_ROTATE_FADE_SEC, 1);
+    controls.autoRotateSpeed = AUTO_ROTATE_SPEED * (1 - ft);
+    if (ft >= 1) {
+      controls.autoRotate = false;
+      controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
+      autoRotateFade = null;
+    }
+  }
+  if (controls.update()) dirty = true;
   camera.updateMatrixWorld();
+
+  // ここまでに届いた再描画要求は当該描画にまとめる
+  if (takeInvalidation()) dirty = true;
+  if (appearPending) dirty = true;
+  if (!dirty) return keepAnimating();
 
   // 5. ホバー判定（ガイド中は抑止）
   if (guideState.active) {
@@ -1734,17 +1969,23 @@ renderer.setAnimationLoop(() => {
   const k = 1 - Math.exp(-dt * 5.5);
   const camPos = camera.position;
   camera.getWorldDirection(_camDir);
+  let pendingNext = false;
+  let activeSetChanged = false;
 
   for (const [id, o] of nodeObjs) {
     const target = guideState.active ? 1 : (o.timeVisible ? 1 : 0);
+    const wasActive = o.appear > 0.02;
     if (reducedMotion) {
       o.appear = target;
     } else {
       o.appear += (target - o.appear) * k;
       if (Math.abs(target - o.appear) < 0.005) o.appear = target;
     }
+    // 退場中のノードが物理の対象の境界（appear 0.02）を下回ったら収束判定をやり直す
+    if (!o.timeVisible && wasActive !== (o.appear > 0.02)) activeSetChanged = true;
     const vis = o.appear > 0.01;
     o.spawnLeft = Math.max(o.spawnLeft - dt, 0);
+    if (o.appear !== target || o.spawnLeft > 0) pendingNext = true;
 
     if (inGuideFocus && activeCur) {
       const isProtag = id === activeCur.idA || id === activeCur.idB;
@@ -1857,6 +2098,7 @@ renderer.setAnimationLoop(() => {
       rec.appear += (target - rec.appear) * k;
       if (Math.abs(target - rec.appear) < 0.005) rec.appear = target;
     }
+    if (rec.appear !== target) pendingNext = true;
     const st = EDGE_STYLES[e.type] ?? EDGE_STYLES[EDGE_DEFAULT];
     const vis = rec.appear > 0.01;
 
@@ -1881,5 +2123,14 @@ renderer.setAnimationLoop(() => {
     }
   }
 
+  appearPending = pendingNext;
+  if (activeSetChanged && !guideState.active) wakePhysics();
+
   renderer.render(scene, camera);
-});
+  perf.count('render');
+  if (!renderedOnce) {
+    renderedOnce = true;
+    perf.mark('firstRender');
+  }
+  return keepAnimating();
+};
