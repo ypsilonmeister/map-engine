@@ -1,6 +1,6 @@
 # map-engine
 
-関連地図シリーズ（数と法則／様式と人／音楽）共通の描画・再生エンジン。
+関連地図シリーズ（数と法則／様式と人／音楽／思想と哲学）共通の描画・再生エンジン。
 各地図リポジトリが `engine/` に submodule として取り込み、地図ごとの差分は
 各リポジトリの `config.js`（色・線種・文案・ラベル・再生歩幅）と
 `map_config.json`（分野→グループ対応）に寄せる。
@@ -16,9 +16,10 @@
 
 | 地図 | リポジトリ | 公開ページ | 規模（2026-12-16時点） |
 |---|---|---|---|
-| 数と法則の関連地図 | [number-law-map](https://github.com/ypsilonmeister/number-law-map) | https://ypsilonmeister.github.io/number-law-map/ | 332ノード・469エッジ |
-| 様式と人の関連地図 | [art-architecture-map](https://github.com/ypsilonmeister/art-architecture-map) | https://ypsilonmeister.github.io/art-architecture-map/ | 419ノード・500エッジ |
+| 数と法則の関連地図 | [number-law-map](https://github.com/ypsilonmeister/number-law-map) | https://ypsilonmeister.github.io/number-law-map/ | 327ノード・459エッジ |
+| 様式と人の関連地図 | [art-architecture-map](https://github.com/ypsilonmeister/art-architecture-map) | https://ypsilonmeister.github.io/art-architecture-map/ | 423ノード・504エッジ |
 | 音楽の関連地図 | [music-map](https://github.com/ypsilonmeister/music-map) | https://ypsilonmeister.github.io/music-map/ | 221ノード・290エッジ |
+| 思想と哲学の関連地図 | [philosophy-map](https://github.com/ypsilonmeister/philosophy-map) | https://ypsilonmeister.github.io/philosophy-map/ | 191ノード・252エッジ |
 
 各地図の CI は checkout（submodules: true）のうえで `python3 engine/build_data.py` を実行し、再生成した data.json がコミット済みのものと一致することを検査します。
 
