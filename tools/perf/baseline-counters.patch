@@ -1,12 +1,12 @@
 diff --git a/app.js b/app.js
-index d389fd7..920dbd6 100644
+index f05abd7..1f8a8ee 100644
 --- a/app.js
 +++ b/app.js
-@@ -31,6 +31,12 @@ import {
- } from './i18n.js';
+@@ -35,6 +35,12 @@ import {
  
+ const MAX_PIXEL_RATIO = 2;
  const data = await (await fetch('data.json')).json();
-+// [perf-baseline] 計測用カウンタ（比較元専用パッチ）
++// [perf-baseline] 計測用カウンタ（比較元専用パッチ。tools/perf/README.md 参照）
 +const __perfC = Object.create(null);
 +const __perfM = Object.create(null);
 +const __pc = (k, n = 1) => { __perfC[k] = (__perfC[k] ?? 0) + n; };
@@ -15,7 +15,7 @@ index d389fd7..920dbd6 100644
  applyPalette(data.palette);
  let lang = getLang();
  let stories = localizeStories(STORIES, lang);
-@@ -266,7 +272,7 @@ for (const e of data.edges) {
+@@ -293,7 +299,7 @@ for (const e of data.edges) {
      ? new THREE.LineDashedMaterial({ ...opts, dashSize: st.dash[0], gapSize: st.dash[1] })
      : new THREE.LineBasicMaterial(opts);
    const line = new THREE.Line(geo, mat);
@@ -24,15 +24,16 @@ index d389fd7..920dbd6 100644
    line.userData.edge = e;
    line.visible = false;
    scene.add(line);
-@@ -1208,6 +1214,7 @@ function spawnNode(n) {
+@@ -1238,6 +1244,8 @@ function spawnNode(n) {
  }
  let dragId = null;
  function stepPhysics(dt, forceAll = false) {
 +  __pc('stepPhysics');
++  if (!forceAll) __pc('physicsMs', dt * 1000);
    const nodes = data.nodes;
    for (const n of nodes) force.get(n.id).set(0, 0, 0);
    for (let i = 0; i < nodes.length; i++) {
-@@ -1259,6 +1266,7 @@ function stepPhysics(dt, forceAll = false) {
+@@ -1289,6 +1297,7 @@ function stepPhysics(dt, forceAll = false) {
  }
  
  function syncPositions() {
@@ -40,17 +41,18 @@ index d389fd7..920dbd6 100644
    for (const n of data.nodes) nodeObjs.get(n.id).group.position.copy(pos.get(n.id));
    for (const rec of edgeObjs) {
      const e = rec.line.userData.edge;
-@@ -1267,7 +1275,8 @@ function syncPositions() {
+@@ -1297,8 +1306,9 @@ function syncPositions() {
      attr.setXYZ(0, a.x, a.y, a.z);
      attr.setXYZ(1, b.x, b.y, b.z);
      attr.needsUpdate = true;
--    if (rec.line.material.isLineDashedMaterial) rec.line.computeLineDistances();
 +    __pc('edgePositionUpload');
+     rec.line.geometry.computeBoundingSphere();
+-    if (rec.line.material.isLineDashedMaterial) rec.line.computeLineDistances();
 +    if (rec.line.material.isLineDashedMaterial) { rec.line.computeLineDistances(); __pc('computeLineDistances'); __pc('lineDistanceAlloc'); __pc('edgeDistanceUpload'); }
    }
  }
  
-@@ -1464,6 +1473,7 @@ function updateGuideLine(idA, idB, type) {
+@@ -1540,6 +1550,7 @@ function updateGuideLine(idA, idB, type) {
    startAttr.setXYZ(0, _startPt.x, _startPt.y, _startPt.z);
    endAttr.setXYZ(0, _endPt.x, _endPt.y, _endPt.z);
    startAttr.data.needsUpdate = true;
@@ -58,7 +60,7 @@ index d389fd7..920dbd6 100644
    if (endAttr.data !== startAttr.data) endAttr.data.needsUpdate = true;
  
    const distStart = guideLineGeo.attributes.instanceDistanceStart;
-@@ -1472,6 +1482,7 @@ function updateGuideLine(idA, idB, type) {
+@@ -1548,6 +1559,7 @@ function updateGuideLine(idA, idB, type) {
      distStart.setX(0, 0);
      distEnd.setX(0, segLen);
      distStart.data.needsUpdate = true;
@@ -66,7 +68,7 @@ index d389fd7..920dbd6 100644
      if (distEnd.data !== distStart.data) distEnd.data.needsUpdate = true;
    }
  
-@@ -1485,7 +1496,9 @@ function easeOutBack(x) {
+@@ -1561,7 +1573,9 @@ function easeOutBack(x) {
    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
  }
  
@@ -76,7 +78,7 @@ index d389fd7..920dbd6 100644
    const rawDt = clock.getDelta();
    const dt = Math.min(rawDt, 0.05);     // 物理シミュレーション用（低FPSでも発散させない）
    const realDt = Math.min(rawDt, 0.25); // 演出・カメラ補間・自動送り用（実時間どおり、タブ裏では進まない）
-@@ -1806,4 +1819,6 @@ renderer.setAnimationLoop(() => {
+@@ -1882,4 +1896,6 @@ renderer.setAnimationLoop(() => {
    }
  
    renderer.render(scene, camera);

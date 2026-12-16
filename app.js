@@ -1751,19 +1751,6 @@ if (perf.enabled) {
       threshold: FREEZE.speedThreshold,
       holdSec: FREEZE.holdSec,
     }),
-    // 計測スクリプト用：ノードの座標と画面位置（ドラッグ・ホバーの再現に使う）
-    pos: id => pos.get(id)?.toArray() ?? null,
-    screenOf: id => {
-      const p = pos.get(id);
-      if (!p) return null;
-      const v = p.clone().project(camera);
-      const r = renderer.domElement.getBoundingClientRect();
-      return {
-        x: r.left + (v.x * 0.5 + 0.5) * r.width,
-        y: r.top + (-v.y * 0.5 + 0.5) * r.height,
-        visible: nodeObjs.get(id).group.visible,
-      };
-    },
   };
 }
 
@@ -1788,11 +1775,12 @@ frame = (rawDt, takeInvalidation) => {
     if (res.freeze) freezePhysics();
   }
   // 座標が変わったノードと辺だけを同期（凍結したフレームの最後の移動分もここで反映）
-  if (syncPositions()) dirty = true;
+  if (syncPositions()) { dirty = true; perf.count('dirty.sync'); }
 
   // 2. 起動導入タイマー（通常モード）
   if (introAnimating()) {
     dirty = true;
+    perf.count('dirty.intro');
     introElapsed += realDt;
     if (introElapsed >= INTRO_COMPACT_SEC && !introEl.classList.contains('intro-compact')) {
       introEl.classList.add('intro-compact');
@@ -1821,6 +1809,7 @@ frame = (rawDt, takeInvalidation) => {
 
   if (camAnim) {
     dirty = true;
+    perf.count('dirty.camAnim');
     if (camAnim.type === 'focus' && activeCur) {
       const updated = computeStepCamera(camAnim.endPos);
       if (updated) {
@@ -1855,6 +1844,7 @@ frame = (rawDt, takeInvalidation) => {
       controls.target.add(_deltaMid);
       prevFocusMid.copy(_midPt);
       dirty = true;
+      perf.count('dirty.track');
     }
   }
 
@@ -1868,12 +1858,12 @@ frame = (rawDt, takeInvalidation) => {
       autoRotateFade = null;
     }
   }
-  if (controls.update()) dirty = true;
+  if (controls.update()) { dirty = true; perf.count('dirty.controls'); }
   camera.updateMatrixWorld();
 
   // ここまでに届いた再描画要求は当該描画にまとめる
-  if (takeInvalidation()) dirty = true;
-  if (appearPending) dirty = true;
+  if (takeInvalidation()) { dirty = true; perf.count('dirty.invalidate'); }
+  if (appearPending) { dirty = true; perf.count('dirty.appear'); }
   if (!dirty) return keepAnimating();
 
   // 5. ホバー判定（ガイド中は抑止）

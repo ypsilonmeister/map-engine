@@ -22,7 +22,7 @@
 
 ## 比較元への適用
 
-比較元（`8b4b00e`）には同じ名前のカウンタを足すパッチ `baseline-counters.patch` を当てる（`?perf` の有無にかかわらず有効）。
+比較元（`main` の `c982856`。各地図の engine は `7aa8a6b` で app.js は同一）には同じ名前のカウンタを足すパッチ `baseline-counters.patch` を当てる（`?perf` の有無にかかわらず有効）。
 
 ```sh
 git -C <比較元の engine> apply tools/perf/baseline-counters.patch
