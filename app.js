@@ -30,6 +30,7 @@ import {
   needsAnotherFrame,
   createFrameScheduler,
   staticLayout,
+  reducedPlacement,
   writeSegment,
   createPerf,
 } from './physics_freeze.js';
@@ -135,7 +136,10 @@ const reducedQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 let reducedMotion = reducedQuery.matches;
 // 動きを減らす設定では最初から静止配置で凍結する。通常時は収束判定で凍結する。
 let physicsFrozen = reducedMotion;
-let frozenOnce = false; // 通常時に一度でも収束凍結したか（自動回転の終了と F4 の判断に使う）
+let frozenOnce = false; // 通常時に一度でも収束凍結したか（自動回転の終了にだけ使う）
+// 物理の対象として凍結を経たノード（出現で原点付近に戻すと外す）。動きを減らす設定へ切り替えたとき、
+// ここにないノードはまだ広がっていないので置き直す。起動直後は空（全ノードが未収束）。
+const settledIds = new Set();
 let calmTime = 0;       // 最大速度が閾値以下で続いた物理時間
 let sinceWake = 0;      // 最後に物理を起こしてからの物理時間（冷却に使う）
 
@@ -171,7 +175,10 @@ const pos = new Map();
   // 動きを減らす設定では、同期の1,200ステップの代わりに O(N) の分野別静止配置で始める
   const t0 = performance.now();
   const initial = reducedMotion ? computeStaticLayout() : null;
-  if (initial) perf.count('layoutMs', performance.now() - t0);
+  if (initial) {
+    perf.count('layoutMs', performance.now() - t0);
+    for (const id of initial.keys()) settledIds.add(id); // 静止配置は広がった配置として扱う
+  }
   for (const n of data.nodes) {
     const p = initial?.get(n.id);
     pos.set(n.id, p
@@ -185,6 +192,11 @@ const vel = new Map(data.nodes.map(n => [n.id, new THREE.Vector3()]));
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
 stage.appendChild(renderer.domElement);
+// WebGL コンテキストが復旧したら（休止中でも）入力なしで描き直す。物理は起こさない。
+renderer.domElement.addEventListener('webglcontextrestored', () => {
+  perf.mark('contextRestored');
+  invalidate();
+});
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x070a14);
 scene.fog = new THREE.FogExp2(0x070a14, 0.0013);
@@ -1303,6 +1315,7 @@ function markMoved(id) { movedIds.add(id); }
 // 収束凍結：全速度をゼロにして物理を止める。最後の移動分は当該フレームで同期・描画される。
 function freezePhysics() {
   for (const v of vel.values()) v.set(0, 0, 0);
+  for (const n of data.nodes) if (physActive(n)) settledIds.add(n.id);
   physicsFrozen = true;
   calmTime = 0;
   perf.mark('freeze');
@@ -1329,6 +1342,7 @@ function spawnNode(n) {
   const off = new THREE.Vector3().randomDirection().multiplyScalar(Math.random() * 3);
   p.copy(off);
   markMoved(n.id);
+  settledIds.delete(n.id);
   const dir = off.length() > 0.5 ? off.clone().normalize() : new THREE.Vector3().randomDirection();
   dir.add(new THREE.Vector3().randomDirection().multiplyScalar(0.6)).normalize();
   vel.get(n.id).copy(dir.multiplyScalar(18 + Math.random() * 14));
@@ -1468,15 +1482,22 @@ reducedQuery.addEventListener('change', ev => {
       introEl.classList.add('intro-compact', 'intro-ready');
       introHighlightActive = true;
     }
-    // 一度も収束していない（原点付近に固まっている）なら静止配置に即座に置き換える。
-    // 収束済みなら現在位置を保持する。
-    if (!physicsFrozen && !frozenOnce) {
-      const layout = computeStaticLayout();
-      for (const [id, p] of layout) {
-        pos.get(id).set(p.x, p.y, p.z);
-        markMoved(id);
-      }
+    // まだ広がっていないノード（起動直後、または年代を進めて原点付近に出現した直後）は、
+    // 静止配置か収束済みの隣接ノードの近くへ即座に置き直す。収束済みのノードは現在位置を保持する。
+    const placement = reducedPlacement({
+      nodes: data.nodes,
+      edges: data.edges,
+      positions: pos,
+      settled: settledIds,
+      isVisible: id => nodeObjs.get(id).timeVisible || guideState.active,
+      staticPos: computeStaticLayout(),
+    });
+    for (const [id, p] of placement.moves) {
+      pos.get(id).set(p.x, p.y, p.z);
+      markMoved(id);
     }
+    for (const n of data.nodes) settledIds.add(n.id);
+    perf.mark(`reducedPlacement:${placement.mode}`);
     for (const v of vel.values()) v.set(0, 0, 0);
     physicsFrozen = true;
     calmTime = 0;

@@ -283,8 +283,16 @@ if (want('reduced')) {
   }, { expectPhysics: false });
   await act(page, '動きを減らす: ガイド開始（停止状態）', async () => { await page.click('#guideBtn'); }, { expectPhysics: false });
   await page.screenshot({ path: `${process.env.OUT_DIR || '.'}/${map}-new-reduced-guide.png` });
-  const paused = await page.$eval('#guidePause', b => b.textContent);
-  log('動きを減らす: ガイドは停止状態で開始', true, { pauseBtn: paused });
+  const paused = await page.$eval('#guidePause', b => b.textContent.trim());
+  const stepBefore = await page.$eval('#guideStepMeta', e => e.textContent);
+  {
+    // 停止状態なら自動送りの時計は回らない（予約なし・フレームが増えない）
+    const a = await snap(page); await sleep(3000); const b = await snap(page);
+    const d = diff(a, b);
+    const stepAfter = await page.$eval('#guideStepMeta', e => e.textContent);
+    log('動きを減らす: ガイドは停止状態で開始', /^(再開|Resume)$/.test(paused) && !d.frame && !b.scheduled && stepBefore === stepAfter,
+      { pauseBtn: paused, diff: d, stepBefore, stepAfter });
+  }
   await ctx.close();
 }
 

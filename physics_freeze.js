@@ -190,6 +190,81 @@ export function staticLayout(nodes, centers, { spacing = 7 } = {}) {
 }
 
 /**
+ * 動きを減らす設定に切り替えた時点で、まだ広がっていないノードの置き場所を決める（O(N + E)）。
+ * settled は、物理の対象として凍結を経たノードの集合（出現で原点付近に戻したノードは外す）。
+ * - 表示中ノードの半分以上が未収束（起動直後や、年代を大きく進めた直後）なら、全ノードを静止配置に置き換える（mode 'full'）。
+ * - そうでなければ未収束ノードだけを、収束済みの隣接ノードの重心（なければ同じ分野の収束済みノードの重心、
+ *   それもなければ静止配置の座標）の近くに、ノードごとに向きを変えた offset だけ離して置く（mode 'partial'）。
+ * - 未収束ノードがなければ何もしない（mode 'none'）。
+ * 非表示の未収束ノードも置き直す（動きを減らす設定では出現時に spawn しないため、そのまま再表示される）。
+ *
+ * @returns {{ mode: 'none'|'full'|'partial', moves: Map<id, {x,y,z}> }}
+ */
+export function reducedPlacement({
+  nodes, edges, positions, settled, isVisible, staticPos, offset = 6,
+}) {
+  const unsettled = nodes.filter(n => !settled.has(n.id));
+  if (unsettled.length === 0) return { mode: 'none', moves: new Map() };
+  let visible = 0;
+  let visibleUnsettled = 0;
+  for (const n of nodes) {
+    if (!isVisible(n.id)) continue;
+    visible++;
+    if (!settled.has(n.id)) visibleUnsettled++;
+  }
+  if (visible === 0 || visibleUnsettled * 2 >= visible) {
+    return { mode: 'full', moves: new Map(staticPos) };
+  }
+
+  const nbrs = new Map();
+  for (const e of edges) {
+    if (!nbrs.has(e.s)) nbrs.set(e.s, []);
+    if (!nbrs.has(e.t)) nbrs.set(e.t, []);
+    nbrs.get(e.s).push(e.t);
+    nbrs.get(e.t).push(e.s);
+  }
+  const groupSum = new Map();
+  for (const n of nodes) {
+    if (!settled.has(n.id)) continue;
+    const p = positions.get(n.id);
+    const g = groupSum.get(n.group) ?? { x: 0, y: 0, z: 0, k: 0 };
+    g.x += p.x; g.y += p.y; g.z += p.z; g.k++;
+    groupSum.set(n.group, g);
+  }
+  const moves = new Map();
+  unsettled.forEach((n, idx) => {
+    let base = null;
+    let sx = 0, sy = 0, sz = 0, k = 0;
+    for (const m of nbrs.get(n.id) ?? []) {
+      if (!settled.has(m)) continue;
+      const p = positions.get(m);
+      sx += p.x; sy += p.y; sz += p.z; k++;
+    }
+    if (k > 0) {
+      base = { x: sx / k, y: sy / k, z: sz / k };
+    } else {
+      const g = groupSum.get(n.group);
+      if (g) base = { x: g.x / g.k, y: g.y / g.k, z: g.z / g.k };
+    }
+    if (!base) {
+      moves.set(n.id, { ...staticPos.get(n.id) });
+      return;
+    }
+    const u = (0.5 + (idx + 1) * R2_A1) % 1;
+    const v = (0.5 + (idx + 1) * R2_A2) % 1;
+    const y = 1 - 2 * u;
+    const rxy = Math.sqrt(Math.max(0, 1 - y * y));
+    const phi = 2 * Math.PI * v;
+    moves.set(n.id, {
+      x: base.x + offset * rxy * Math.cos(phi),
+      y: base.y + offset * y,
+      z: base.z + offset * rxy * Math.sin(phi),
+    });
+  });
+  return { mode: 'partial', moves };
+}
+
+/**
  * 2頂点の線分（THREE.Line の position と lineDistance 属性の配列）を直接書き換える。
  * Float32 精度で値が変わった配列だけを changed として返す（needsUpdate の判断に使う）。
  * dist は null 可（実線は距離属性を持たない）。

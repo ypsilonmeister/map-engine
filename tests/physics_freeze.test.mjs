@@ -7,6 +7,7 @@ import {
   needsAnotherFrame,
   createFrameScheduler,
   staticLayout,
+  reducedPlacement,
   writeSegment,
   createPerf,
 } from '../physics_freeze.js';
@@ -312,4 +313,71 @@ test('coolingHeat: 開始までは 1、その後は単調に 0 へ近づく', ()
   const b = coolingHeat(FREEZE.coolStartSec + 5);
   assert.ok(a < 1 && b < a && b > 0);
   assert.ok(Math.abs(coolingHeat(FREEZE.coolStartSec + FREEZE.coolTauSec) - Math.exp(-1)) < 1e-12);
+});
+
+// ---- 動きを減らす設定への切替時の置き直し ----
+
+function placementFixture() {
+  // 分野 A に 6 件、B に 2 件。A0〜A4 と B0 は収束済みで散らばっている。
+  const nodes = [
+    ...Array.from({ length: 6 }, (_, i) => ({ id: `A${i}`, group: 'A' })),
+    { id: 'B0', group: 'B' }, { id: 'B1', group: 'B' },
+  ];
+  const edges = [{ s: 'A5', t: 'A0' }, { s: 'A5', t: 'A1' }, { s: 'A0', t: 'A1' }];
+  const positions = new Map([
+    ['A0', { x: 40, y: 0, z: 0 }], ['A1', { x: 60, y: 0, z: 0 }], ['A2', { x: 50, y: 20, z: 0 }],
+    ['A3', { x: 50, y: -20, z: 0 }], ['A4', { x: 50, y: 0, z: 20 }], ['A5', { x: 0.5, y: 0.2, z: -0.3 }],
+    ['B0', { x: -50, y: 0, z: 0 }], ['B1', { x: 0.1, y: -0.4, z: 0.2 }],
+  ]);
+  const staticPos = new Map(nodes.map((n, i) => [n.id, { x: 100 + i, y: 0, z: 0 }]));
+  return { nodes, edges, positions, staticPos };
+}
+
+test('reducedPlacement: 未収束がなければ何もしない', () => {
+  const f = placementFixture();
+  const r = reducedPlacement({ ...f, settled: new Set(f.nodes.map(n => n.id)), isVisible: () => true });
+  assert.equal(r.mode, 'none');
+  assert.equal(r.moves.size, 0);
+});
+
+test('reducedPlacement: 表示中の半分以上が未収束なら全体を静止配置にする（年代を大きく進めた直後）', () => {
+  const f = placementFixture();
+  const r = reducedPlacement({ ...f, settled: new Set(['A0', 'A1', 'A2']), isVisible: () => true });
+  assert.equal(r.mode, 'full');
+  assert.equal(r.moves.size, f.nodes.length);
+  assert.deepEqual(r.moves.get('A5'), f.staticPos.get('A5'));
+});
+
+test('reducedPlacement: 起動直後（収束済みなし）は全体を静止配置にする', () => {
+  const f = placementFixture();
+  assert.equal(reducedPlacement({ ...f, settled: new Set(), isVisible: () => true }).mode, 'full');
+});
+
+test('reducedPlacement: 少数の出現直後ノードだけを、収束済みの隣接ノード／分野の近くに置く', () => {
+  const f = placementFixture();
+  const settled = new Set(['A0', 'A1', 'A2', 'A3', 'A4', 'B0']);
+  const r = reducedPlacement({ ...f, settled, isVisible: () => true, offset: 6 });
+  assert.equal(r.mode, 'partial');
+  assert.deepEqual([...r.moves.keys()].sort(), ['A5', 'B1']);
+  // A5 は隣接する A0・A1 の重心 (50,0,0) から offset だけ離れた位置
+  const a5 = r.moves.get('A5');
+  assert.ok(Math.abs(Math.hypot(a5.x - 50, a5.y, a5.z) - 6) < 1e-9);
+  // B1 は隣接がないので分野 B の収束済みノード B0 の近く
+  const b1 = r.moves.get('B1');
+  assert.ok(Math.abs(Math.hypot(b1.x + 50, b1.y, b1.z) - 6) < 1e-9);
+  // 収束済みノードは動かさない
+  for (const id of settled) assert.ok(!r.moves.has(id));
+  // 原点付近（出現直後の座標）から離れている
+  for (const p of r.moves.values()) assert.ok(Math.hypot(p.x, p.y, p.z) > 30);
+});
+
+test('reducedPlacement: 非表示の未収束ノードも置き直し、手がかりがなければ静止配置の座標を使う', () => {
+  const f = placementFixture();
+  const nodes = [...f.nodes, { id: 'C0', group: 'C' }];
+  const staticPos = new Map([...f.staticPos, ['C0', { x: 0, y: 90, z: 0 }]]);
+  const positions = new Map([...f.positions, ['C0', { x: 0, y: 0, z: 0 }]]);
+  const settled = new Set(['A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'B0', 'B1']);
+  const r = reducedPlacement({ nodes, edges: f.edges, positions, staticPos, settled, isVisible: id => id !== 'C0' });
+  assert.equal(r.mode, 'partial');
+  assert.deepEqual(r.moves.get('C0'), { x: 0, y: 90, z: 0 });
 });
