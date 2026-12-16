@@ -451,3 +451,183 @@ export function computeEdgeTagPos({
 
   return best ?? { x: Math.min(Math.max(mx, minX), maxX), y: Math.min(Math.max(my, minY), maxY) };
 }
+
+// ---- 全景の fit（実座標を投影して距離を決める） ----
+// points: [{ x, y, z, r, up, labelY, labelHalfW }]
+//   r は球の半径、up は中心から上に確保する量、labelY/labelHalfW はラベル中心の高さと等倍の半幅。
+// viewport: { width, height, fovY }
+
+export const FIT_MARGIN = 1.08;
+export const LABEL_DEPTH_EPS = 1e-9;
+const FIT_LABEL_H = 40 / 14;
+const FIT_LABEL_MIN_PX = 14;
+const ORBIT_STEPS = 32;
+const DEFAULT_DIRECTION = { x: 0, y: 34, z: 128 };
+
+function fitBasis(direction) {
+  const viewDir = normalize(direction, normalize(DEFAULT_DIRECTION));
+  const fwd = scale(viewDir, -1);
+  const right = normalize(cross(fwd, { x: 0, y: 1, z: 0 }), { x: 1, y: 0, z: 0 });
+  return { viewDir, fwd, right, up: normalize(cross(right, fwd), { x: 0, y: 1, z: 0 }) };
+}
+
+function fitTangents({ width, height, fovY = 55 }, margin) {
+  const tanY = Math.tan((fovY * Math.PI) / 360);
+  const H = Math.max(height, 1);
+  const tanX = tanY * (Math.max(width, 1) / H);
+  return {
+    tanX: tanX / margin,
+    tanY: tanY / margin,
+    // 等倍ラベルの高さがちょうど最小表示高さになる深度
+    dCap: (FIT_LABEL_H * H) / (2 * FIT_LABEL_MIN_PX * tanY),
+  };
+}
+
+/** 等倍ラベルが左右に収まるために必要な、ラベル中心の深度（dCap で打ち切る） */
+export function labelDepthNeed(offsetX, halfW, tanXm, dCap) {
+  return Math.min((Math.abs(offsetX) + halfW) / tanXm, dCap);
+}
+
+// 注視点と視線を固定して、全点を収める距離
+function distanceFor(points, target, basis, tan) {
+  let d = 0;
+  for (const p of points) {
+    const rel = sub(p, target);
+    const x = dot(rel, basis.right), y = dot(rel, basis.up), z = dot(rel, basis.viewDir);
+    const r = p.r ?? 0;
+    d = Math.max(d,
+      z + (Math.abs(x) + r) / tan.tanX,
+      z + Math.max(y + (p.up ?? r), r - y) / tan.tanY);
+    if (p.labelHalfW) {
+      const q = { x: rel.x, y: rel.y + (p.labelY ?? 0), z: rel.z };
+      d = Math.max(d, dot(q, basis.viewDir)
+        + labelDepthNeed(dot(q, basis.right), p.labelHalfW, tan.tanX, tan.dCap));
+    }
+  }
+  return d;
+}
+
+export function requiredDistance(points, target, direction, viewport, margin = FIT_MARGIN) {
+  return distanceFor(points, target, fitBasis(direction), fitTangents(viewport, margin));
+}
+
+/** orbit は自動回転用：どの方位角でも収まる距離にする */
+export function computeFitCamera({
+  points, viewport, direction = DEFAULT_DIRECTION, margin = FIT_MARGIN, orbit = false,
+}) {
+  if (!points || points.length === 0) return computeOverviewCamera({ positions: [], viewport, direction });
+  const basis = fitBasis(direction);
+  const tan = fitTangents(viewport, margin);
+  const range = axis => {
+    let lo = Infinity, hi = -Infinity;
+    for (const p of points) {
+      const v = axis ? dot(p, axis) : 0;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    return (lo + hi) / 2;
+  };
+  let target;
+  let distance = 0;
+  if (orbit) {
+    target = {
+      x: range({ x: 1, y: 0, z: 0 }),
+      y: range({ x: 0, y: 1, z: 0 }),
+      z: range({ x: 0, y: 0, z: 1 }),
+    };
+    const v = basis.viewDir;
+    for (let i = 0; i < ORBIT_STEPS; i++) {
+      const a = (i / ORBIT_STEPS) * Math.PI * 2;
+      const dir = { x: v.x * Math.cos(a) + v.z * Math.sin(a), y: v.y, z: v.z * Math.cos(a) - v.x * Math.sin(a) };
+      distance = Math.max(distance, distanceFor(points, target, fitBasis(dir), tan));
+    }
+  } else {
+    target = add(add(scale(basis.right, range(basis.right)), scale(basis.up, range(basis.up))),
+      scale(basis.viewDir, range(basis.viewDir)));
+    distance = distanceFor(points, target, basis, tan);
+  }
+  return { position: add(target, scale(basis.viewDir, distance)), target, distance };
+}
+
+export function projectToScreen(p, cam, viewport) {
+  const basis = fitBasis(sub(cam.position, cam.target));
+  const tan = fitTangents(viewport, 1);
+  const rel = sub(p, cam.position);
+  const depth = dot(rel, basis.fwd);
+  return {
+    x: (dot(rel, basis.right) / (depth * tan.tanX) * 0.5 + 0.5) * viewport.width,
+    y: (-dot(rel, basis.up) / (depth * tan.tanY) * 0.5 + 0.5) * viewport.height,
+    depth,
+  };
+}
+
+/** 全点（半径込み）が描画領域の中央 1/margin に入るか。ラベルは深度で判定する。 */
+export function fitsInView(points, cam, viewport, margin = 1) {
+  const offset = sub(cam.position, cam.target);
+  // distanceFor と同じ式：現在の距離が必要距離以上なら収まっている
+  return len(offset) >= distanceFor(points, cam.target, fitBasis(offset), fitTangents(viewport, margin))
+    * (1 - LABEL_DEPTH_EPS);
+}
+
+/** 距離だけを広げる。不足が無ければ null */
+export function ensureProvisionalFit(cam, points, viewport) {
+  const offset = sub(cam.position, cam.target);
+  const need = requiredDistance(points, cam.target, offset, viewport);
+  if (!(need > len(offset) * (1 + LABEL_DEPTH_EPS))) return null;
+  return add(cam.target, scale(normalize(offset), need));
+}
+
+function assign(dst, src) { dst.x = src.x; dst.y = src.y; dst.z = src.z; }
+
+/**
+ * 全景への補間の終点を実座標で差し替える（視線方向 anim.fitDir は保つ）。
+ * restore は保存した構図を崩さず、不足する距離だけを補う。
+ */
+export function retargetFitAnim(anim, points, viewport) {
+  if (anim.type === 'restore') {
+    const next = ensureProvisionalFit({ position: anim.endPos, target: anim.endTarget }, points, viewport);
+    if (next) assign(anim.endPos, next);
+    return;
+  }
+  const fit = computeFitCamera({ points, viewport, direction: anim.fitDir });
+  assign(anim.endPos, fit.position);
+  assign(anim.endTarget, fit.target);
+}
+
+export const FULL_VIEW_MODES = new Set(['auto-provisional', 'auto-settled', 'overview', 'guide-overview']);
+
+export function nextCameraMode(mode, event) {
+  switch (event) {
+    case 'controls-start':
+    case 'node-drag-confirm':
+    case 'select-move':
+      return { mode: 'manual', dropAnim: true };
+    case 'overview':
+    case 'guide-overview':
+    case 'guide-focus':
+      return { mode: event, dropAnim: false };
+    case 'freeze-fit':
+      return { mode: mode === 'auto-provisional' ? 'auto-settled' : mode, dropAnim: false };
+    case 'reduced-start':
+      return { mode: 'auto-settled', dropAnim: false };
+    default:
+      return { mode, dropAnim: false };
+  }
+}
+
+/**
+ * ガイド終了時の復元先。saved: { position, target, mode, width, height }
+ * 手動の視点はそのまま。全景は、画面寸法が変わっていれば fit し直し、切れるなら距離を補う。
+ */
+export function restoreCamera(saved, points, viewport) {
+  const keep = { position: saved.position, target: saved.target, correction: 'none' };
+  if (!FULL_VIEW_MODES.has(saved.mode)) return keep;
+  const offset = sub(saved.position, saved.target);
+  if (saved.width !== viewport.width || saved.height !== viewport.height) {
+    const fit = computeFitCamera({ points, viewport, direction: offset });
+    return { position: fit.position, target: fit.target, correction: 'refit' };
+  }
+  if (fitsInView(points, saved, viewport, 1)) return keep;
+  const position = ensureProvisionalFit(saved, points, viewport);
+  return position ? { position, target: saved.target, correction: 'extend' } : keep;
+}
