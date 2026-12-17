@@ -14,6 +14,7 @@
 - edge_batch.js / edge_style.js: 辺を「種別 × 細線／太線」の LineSegments2 に束ね、辺ごとの不透明度を属性で持つ
 - label_layout.js: ラベルの間引き（衝突判定・画面端への寄せ）とテクスチャの枠
 - quality_auto.js: 描画品質の段階表と、フレーム時間による自動切り替え（純関数）
+- sheet_offset.js: スマホの詳細ボトムシートの段階と、選択球をシートの上に保つ表示オフセット（純関数）
 - theme.js / style.css: UI の基調色。label_opacity.js: ラベルの不透明度
 
 ## 使っているリポジトリ

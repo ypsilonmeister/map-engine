@@ -38,6 +38,9 @@ import {
   writeSegment,
   createPerf,
 } from './physics_freeze.js';
+import {
+  computeSheetOffsetY, followOffset, sheetTopInCanvas, fullSheetMaxHeight, nextSheetStage,
+} from './sheet_offset.js';
 import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } from './quality_auto.js';
 import {
   t,
@@ -463,6 +466,7 @@ const typeSel = document.getElementById('typeSel');
 const searchBox = document.getElementById('searchBox');
 const countLabel = document.getElementById('countLabel');
 const detail = document.getElementById('detail');
+const SELECTED_BOOST = 1.45; // 選択球の拡大率
 const playBtn = document.getElementById('playBtn');
 const playIconEl = playBtn.querySelector('.play-icon');
 const playTextEl = playBtn.querySelector('.play-text');
@@ -811,6 +815,11 @@ let guideReturnFocusEl = null;
 let lastRestore = null; // 直近の復元の補正（計測用）
 let camAnim = null; // { type: 'focus'|'overview'|'restore', elapsed, duration, startPos, startTarget, endPos, endTarget, startOffset, endOffset, restoreAutoRotate }
 let curViewOffset = { x: 0, y: 0 };
+// 詳細ボトムシート（720px 以下）。ガイド外では view offset の y をここが持つ
+const sheetOffset = { current: 0, target: 0 };
+let sheetGeom = { shown: false, stageTop: 0, sheetTop: 0, viewTop: 0 };
+let sheetStage = 'peek';
+let sheetManual = false; // カメラやノードを手で動かした後は、次の明示操作まで目標を変えない
 let guideTrackFocus = false;
 const prevFocusMid = new THREE.Vector3();
 
@@ -826,10 +835,61 @@ function applyViewOffset(ox, oy) {
   }
 }
 
+// ガイド外ではシートの縦オフセットを保つ
 function clearViewOffsetNow() {
-  curViewOffset.x = 0;
-  curViewOffset.y = 0;
-  camera.clearViewOffset();
+  applyViewOffset(0, guideState.active ? 0 : sheetOffset.current);
+}
+
+// シートかどうかは CSS の配置（fixed）で判定し、寸法は開閉の遷移に依らない最終値を覚える
+function refreshSheetGeom() {
+  const wasShown = sheetGeom.shown;
+  const style = getComputedStyle(detail);
+  const shown = detail.classList.contains('open') && style.position === 'fixed';
+  if (shown) {
+    const viewportH = document.documentElement.clientHeight;
+    const stageTop = stage.getBoundingClientRect().top;
+    const ov = overviewBtn.getBoundingClientRect();
+    const viewTop = ov.height > 0 ? ov.bottom - stageTop + 6 : 10;
+    const sheetBottom = parseFloat(style.bottom) || 0;
+    const fullMax = fullSheetMaxHeight({
+      viewportH, sheetBottom, stageTop, viewTop, normalMax: viewportH * 0.44,
+    });
+    detail.style.setProperty('--sheet-full-max', `${fullMax}px`);
+    const sheetTop = sheetTopInCanvas({ viewportH, sheetBottom, sheetHeight: detail.offsetHeight, stageTop });
+    sheetGeom = { shown, stageTop, sheetTop, viewTop };
+  } else {
+    sheetGeom = { ...sheetGeom, shown };
+  }
+  if (shown || wasShown) invalidate();
+}
+
+// 物理とカメラを更新した後のフレームで呼ぶ。view offset を変えたら true
+function updateSheetOffset(dt) {
+  if (guideState.active) return false;
+  if (!sheetGeom.shown) {
+    sheetOffset.target = 0;
+  } else if (!sheetManual) {
+    const o = nodeObjs.get(selectedId);
+    if (o?.timeVisible) {
+      const H = Math.max(stage.clientHeight, 1);
+      const sp = projectWorld(pos.get(selectedId), Math.max(stage.clientWidth, 1), H,
+        camera.position, camera.getWorldDirection(_camDir));
+      if (sp.depth > 0.01) {
+        sheetOffset.target = computeSheetOffsetY({
+          nodeY: sp.y + curViewOffset.y,
+          nodeR: worldRadiusToPx(o.baseR * SELECTED_BOOST, sp.depth, H),
+          viewTop: sheetGeom.viewTop,
+          sheetTop: sheetGeom.sheetTop,
+          currentOy: sheetOffset.target,
+        });
+      }
+    }
+  }
+  const next = followOffset(sheetOffset.current, sheetOffset.target, dt, { reduced: reducedMotion });
+  if (next === sheetOffset.current) return false;
+  sheetOffset.current = next;
+  applyViewOffset(curViewOffset.x, next);
+  return true;
 }
 
 function measureFocusInset() {
@@ -1174,6 +1234,11 @@ function startGuide(storyId, triggerEl) {
 
   const wasActive = guideState.active;
   guideState = Guide.start(guideState, stories, storyId);
+  // ガイド中の view offset はガイドが持つ（現在の描画値からは camAnim が補間する）
+  if (!wasActive && guideState.active) {
+    sheetOffset.current = sheetOffset.target = 0;
+    sheetManual = false;
+  }
   // ガイド中は全ノードが物理の対象になるため、開始時に再開する
   if (!wasActive && guideState.active) wakePhysics();
   renderGuideUI();
@@ -1227,6 +1292,7 @@ function onGuideTogglePause() {
 
 function onOverviewClick() {
   dismissIntro();
+  sheetManual = false;
   if (guideState.active) {
     guideState = Guide.showOverview(guideState);
     renderGuideUI();
@@ -1240,10 +1306,14 @@ function onOverviewClick() {
 
 function exitGuide() {
   if (!guideState.active) return;
+  const guideOffsetY = curViewOffset.y;
   guideState = Guide.exit(guideState);
   guideTrackFocus = false;
-  clearViewOffsetNow();
   renderGuideUI();
+  // シートが出る場合だけ縦オフセットを引き継ぐ。それ以外（PC 幅など）は即時に 0
+  refreshSheetGeom();
+  sheetOffset.current = sheetOffset.target = sheetGeom.shown ? guideOffsetY : 0;
+  clearViewOffsetNow();
   applyTime({ suppressSpawn: true });
   wakePhysics(); // 物理の対象を通常（年代で表示中のノード）に戻す
 
@@ -1332,6 +1402,7 @@ controls.addEventListener('start', () => {
   controls.autoRotate = false;
   autoRotateFade = null;
   camAnim = null;
+  if (!guideState.active) sheetManual = true;
   cameraMode = Guide.nextCameraMode(cameraMode, 'controls-start').mode;
   if (guideState.active && !guideState.overview) {
     guideTrackFocus = false;
@@ -1358,6 +1429,7 @@ function resize() {
   }
   const resized = viewSize !== null && (viewSize.w !== w || viewSize.h !== h);
   viewSize = { w, h };
+  refreshSheetGeom();
   if (guideState.active && !guideState.overview) {
     const goal = computeStepCamera(camAnim?.endPos ?? camera.position);
     if (goal) {
@@ -1389,6 +1461,7 @@ function resize() {
   }
 }
 new ResizeObserver(resize).observe(stage);
+new ResizeObserver(refreshSheetGeom).observe(detail);
 new ResizeObserver(() => {
   if (guideState.active && !guideState.overview) resize();
 }).observe(guidePanel);
@@ -1541,7 +1614,8 @@ function renderDetail(n) {
     }).join('');
   const yearLabel = formatYear(n.year, lang);
   const conf = n.yearConf ? confLabel(lang, n.yearConf) : '';
-  detail.innerHTML = `<button id="detailClose" class="close-btn" aria-label="${escHtml(t(lang, 'closeBtn'))}">×</button>
+  detail.innerHTML = `<div class="sheet-bar"><button type="button" class="sheet-handle"></button>
+    <button id="detailClose" class="close-btn" aria-label="${escHtml(t(lang, 'closeBtn'))}">×</button></div>
     <h2>${escHtml(nt.name)}</h2>
     <p>${escHtml(nt.desc)}</p>
     ${nt.epoch ? `<p class="epoch">📖 ${escHtml(nt.epoch)}</p>` : ''}
@@ -1552,12 +1626,60 @@ function renderDetail(n) {
     <div id="wikiSection" class="wiki"></div>`;
   detail.classList.add('open');
   document.getElementById('detailClose').addEventListener('click', clearSelection);
+  setSheetStage(sheetStage);
 }
+function setSheetStage(next) {
+  sheetStage = next;
+  detail.dataset.sheet = next;
+  if (next === 'peek') detail.scrollTop = 0;
+  const handle = detail.querySelector('.sheet-handle');
+  if (handle) {
+    handle.setAttribute('aria-expanded', String(next !== 'peek'));
+    handle.setAttribute('aria-label', next === 'full'
+      ? tOr(lang, 'sheetCollapse', lang === 'en' ? 'Shrink details' : '詳細を縮める')
+      : tOr(lang, 'sheetExpand', lang === 'en' ? 'Expand details' : '詳細を広げる'));
+  }
+  refreshSheetGeom();
+}
+function moveSheet(action) {
+  const next = nextSheetStage(sheetStage, action);
+  if (next === 'closed') { clearSelection(); return; }
+  sheetManual = false;
+  setSheetStage(next);
+}
+// ハンドル（縮小段では名前の行も）のタップと縦スワイプで段階を移る
+const SWIPE_PX = 24;
+let sheetSwipe = null;
+let sheetSwiped = false; // スワイプ直後の click では段を進めない
+const sheetGrip = target => target.closest('.sheet-handle') ?? (sheetStage === 'peek' ? target.closest('h2') : null);
+detail.addEventListener('pointerdown', ev => {
+  sheetSwiped = false;
+  const grip = sheetGeom.shown && ev.isPrimary ? sheetGrip(ev.target) : null;
+  if (!grip) return;
+  sheetSwipe = { id: ev.pointerId, y: ev.clientY };
+  grip.setPointerCapture(ev.pointerId);
+});
+detail.addEventListener('pointerup', ev => {
+  if (sheetSwipe?.id !== ev.pointerId) return;
+  const dy = ev.clientY - sheetSwipe.y;
+  sheetSwipe = null;
+  if (Math.abs(dy) <= SWIPE_PX) return;
+  sheetSwiped = true;
+  moveSheet(dy < 0 ? 'swipeUp' : 'swipeDown');
+});
+detail.addEventListener('pointercancel', () => { sheetSwipe = null; });
+detail.addEventListener('click', ev => {
+  // detail が 0 の click はキーボード操作
+  if (sheetSwiped && ev.detail !== 0) { sheetSwiped = false; return; }
+  if (sheetGeom.shown && sheetGrip(ev.target)) moveSheet('tap');
+});
 function clearSelection() {
   selectedId = null;
   wikiSeq++;
   renderDetailDefault();
   detail.classList.remove('open');
+  sheetManual = false;
+  refreshSheetGeom();
   applyTime();
 }
 renderer.domElement.addEventListener('click', ev => {
@@ -1567,6 +1689,8 @@ renderer.domElement.addEventListener('click', ev => {
   if (!picked) { clearSelection(); return; }
   const n = picked;
   selectedId = n.id;
+  sheetStage = 'peek';
+  sheetManual = false;
   renderDetail(n);
   loadWiki(n);
   applyTime();
@@ -1838,8 +1962,8 @@ reducedQuery.addEventListener('change', ev => {
     if (camAnim) {
       camera.position.copy(camAnim.endPos);
       controls.target.copy(camAnim.endTarget);
-      applyViewOffset(camAnim.endOffset.x, camAnim.endOffset.y);
-      if (camAnim.type === 'restore') clearViewOffsetNow();
+      if (guideState.active) applyViewOffset(camAnim.endOffset.x, camAnim.endOffset.y);
+      else clearViewOffsetNow();
       camAnim = null;
       controls.update();
     }
@@ -1921,6 +2045,7 @@ window.addEventListener('pointermove', ev => {
     // ドラッグ中に全景を追うとカメラが引き続けるので、手動の視点に切り替える
     cameraMode = Guide.nextCameraMode(cameraMode, 'node-drag-confirm').mode;
     camAnim = null;
+    sheetManual = true;
     clearViewOffsetNow();
     dragId = dragCandidate;
     // 候補の間にカメラが動いていても跳ばないよう、平面とオフセットを取り直す
@@ -1991,6 +2116,20 @@ if (engineDebug) {
       if (!point) return null;
       const r = renderer.domElement.getBoundingClientRect();
       return { x: r.left + (1 + point.x) * r.width / 2, y: r.top + (1 - point.y) * r.height / 2 };
+    },
+    nodeScreenRect(id) {
+      const o = nodeObjs.get(id);
+      const center = this.nodeScreenPos(id);
+      if (!o || !center) return null;
+      const depth = pos.get(id).clone().sub(camera.position).dot(camera.getWorldDirection(new THREE.Vector3()));
+      const boost = id === selectedId ? SELECTED_BOOST : 1;
+      return { ...center, r: worldRadiusToPx(o.baseR * boost, depth, Math.max(stage.clientHeight, 1)) };
+    },
+    viewOffset() {
+      return { cur: { ...curViewOffset }, current: sheetOffset.current, target: sheetOffset.target, manual: sheetManual };
+    },
+    sheetTop() {
+      return sheetGeom.shown ? sheetGeom.sheetTop + sheetGeom.stageTop : null;
     },
     nodeWorldPos(id) {
       const p = pos.get(id);
@@ -2248,7 +2387,8 @@ function applyQuality() {
   appliedTier = quality.tier;
 }
 function keepAnimating() {
-  return spinSpeed !== 0 || glowQuality !== glowTarget() || needsAnotherFrame({
+  return spinSpeed !== 0 || glowQuality !== glowTarget()
+    || (!guideState.active && sheetOffset.current !== sheetOffset.target) || needsAnotherFrame({
     physicsRunning: !physicsFrozen,
     cameraAnimating: camAnim !== null,
     autoRotating: controls.autoRotate,
@@ -2365,7 +2505,7 @@ frame = (rawDt, takeInvalidation) => {
     controls.target.lerpVectors(camAnim.startTarget, camAnim.endTarget, t);
     const ox = camAnim.startOffset.x + (camAnim.endOffset.x - camAnim.startOffset.x) * t;
     const oy = camAnim.startOffset.y + (camAnim.endOffset.y - camAnim.startOffset.y) * t;
-    applyViewOffset(ox, oy);
+    applyViewOffset(ox, guideState.active ? oy : sheetOffset.current);
     if (rawT >= 1) {
       const finished = camAnim;
       camAnim = null;
@@ -2410,6 +2550,7 @@ frame = (rawDt, takeInvalidation) => {
   }
   fitCheckPending = false;
   camera.updateMatrixWorld();
+  if (updateSheetOffset(realDt)) { dirty = true; perf.count('dirty.sheet'); }
 
   // ここまでに届いた再描画要求は当該描画にまとめる
   if (takeInvalidation()) { dirty = true; perf.count('dirty.invalidate'); }
@@ -2591,7 +2732,7 @@ frame = (rawDt, takeInvalidation) => {
       o.group.visible = vis;
       if (vis) {
         const isIntroHighlight = id === introHighlightId && introPulse > 0;
-        const boost = id === selectedId ? 1.45 : (isIntroHighlight ? 1 + 0.25 * introPulse : 1);
+        const boost = id === selectedId ? SELECTED_BOOST : (isIntroHighlight ? 1 + 0.25 * introPulse : 1);
         const scaleCurve = reducedMotion ? 1 : easeOutBack(Math.min(o.appear, 1));
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve * boost, 0.0001));
         o.mesh.material.opacity = o.appear * o.dim;
