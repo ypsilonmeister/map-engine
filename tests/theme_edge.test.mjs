@@ -70,3 +70,12 @@ test('three r160 のシェーダに目印があり、無ければ例外', () => 
   assert.throws(() => patchLineShader(fixture.vertexShader,
     fixture.fragmentShader.replace('gl_FragColor = vec4( diffuseColor.rgb, alpha );', '')));
 });
+
+// app.js は DOM と three.js に依存して読み込めないため、配線はソースで確かめる。
+test('app.js は config の倍率を edgeAlphas に渡す', () => {
+  const src = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  assert.match(src, /const EDGE_NORMAL_ALPHA_SCALE = resolveNormalAlphaScale\(CONFIG\.EDGE_NORMAL_ALPHA_SCALE\);/);
+  const calls = [...src.matchAll(/edgeAlphas\(\{[\s\S]*?\}\)\);/g)].map(m => m[0]);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\bnormalScale: EDGE_NORMAL_ALPHA_SCALE,/);
+});

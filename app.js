@@ -2467,6 +2467,7 @@ frame = (rawDt, takeInvalidation) => {
       opacity: EDGE_STYLES[rec.type].opacity,
       appear: rec.appear,
       dim: rec.dim,
+      normalScale: EDGE_NORMAL_ALPHA_SCALE,
       active: focus && ((e.s === activeCur.idA && e.t === activeCur.idB)
         || (e.s === activeCur.idB && e.t === activeCur.idA)),
       passed: focus && passedPairs.has(`${e.s}|${e.t}`),
