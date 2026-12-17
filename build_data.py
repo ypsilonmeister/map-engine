@@ -9,6 +9,7 @@
   RECONCILIATION.md §9.1）をそのまま使う。年確度は yearConf として出す。
 """
 import csv, json, re, sys
+from datetime import date
 
 import os
 _cfg_path = os.path.join(os.getcwd(), "map_config.json")
@@ -85,6 +86,30 @@ def validate_palette(palette):
         if ratio < minimum:
             raise ValueError(f"palette.json theme: {label} contrast {ratio:.2f} < {minimum}")
 
+STATS_RE = re.compile(r"\d{4}-\d{2}-\d{2}時点で\d+ノード・\d+エッジ・エポック\d+件")
+
+def stamp_readme_stats(nodes, edges, path="README.md", today=None):
+    """README の「YYYY-MM-DD時点でNノード・Mエッジ・エポックK件」を実数で書き直す。
+
+    件数が変わっていないときは日付も含めて一切触らない（CI の再生成チェックで
+    日付だけが揺れるのを防ぐ）。README が無い・パターンが無い場合は何もしない。
+    """
+    if not os.path.exists(path):
+        return False
+    text = open(path, encoding="utf-8").read()
+    m = STATS_RE.search(text)
+    if not m:
+        return False
+    epochs = sum(1 for n in nodes if n.get("epoch"))
+    current = f"{len(nodes)}ノード・{len(edges)}エッジ・エポック{epochs}件"
+    if m.group(0).endswith(current):
+        return False
+    today = today or date.today().isoformat()
+    stamped = STATS_RE.sub(f"{today}時点で{current}", text, count=1)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(stamped)
+    return True
+
 def main():
     global STEP_RANK
     with open("nodes_merged.csv", encoding="utf-8") as f:
@@ -148,6 +173,8 @@ def main():
             validate_palette(palette)
             out["palette"] = palette
         json.dump(out, f, ensure_ascii=False, indent=1)
+    if stamp_readme_stats(nodes, edges):
+        print("README.md の件数を更新しました")
     print(f"nodes={len(nodes)} edges={len(edges)}")
 
 if __name__ == "__main__":
