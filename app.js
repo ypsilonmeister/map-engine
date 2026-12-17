@@ -32,6 +32,7 @@ import {
 import {
   BLOOM, bloomSchedule, initBloom, reduceBloom, leftWaiting, bloomAlpha, bloomNeedsFrame, bloomStorageKey,
 } from './bloom.js';
+import { EDGE_FLOW, flowEdges, writeFlow, advanceFlow, flowNeedsFrame } from './edge_flow.js';
 import { getLang, onLangChange } from './lang.js';
 import {
   FREEZE,
@@ -444,6 +445,39 @@ const edgeBatches = new Map();
   }
   for (const batch of edgeBatches.values()) batch.flushPositions();
 }
+
+// ---- 光点フロー（選択ノードに接する辺を s → t へ流れる光の粒） ----
+const edgeFlowEnabled = new URLSearchParams(location.search).get('edgeFlow') !== 'off';
+const FLOW_CAPACITY = EDGE_FLOW.maxEdges * EDGE_FLOW.maxPerEdge;
+function makeFlowDotTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 32;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0.6)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad; g.fillRect(0, 0, 32, 32);
+  return new THREE.CanvasTexture(c);
+}
+const flowPos = new THREE.BufferAttribute(new Float32Array(FLOW_CAPACITY * 3), 3).setUsage(THREE.DynamicDrawUsage);
+const flowColor = new THREE.BufferAttribute(new Float32Array(FLOW_CAPACITY * 4), 4).setUsage(THREE.DynamicDrawUsage);
+const flowGeo = new THREE.BufferGeometry();
+flowGeo.setAttribute('position', flowPos);
+flowGeo.setAttribute('color', flowColor);
+const flowDots = new THREE.Points(flowGeo, new THREE.PointsMaterial({
+  map: makeFlowDotTexture(), size: EDGE_FLOW.sizePx, sizeAttenuation: false, vertexColors: true,
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: true,
+}));
+// boundingSphere は座標を更新しても再計算されないので、カリングしない
+flowDots.frustumCulled = false;
+flowDots.visible = false;
+scene.add(flowDots);
+// 粒の色は辺の種別色を白へ半分寄せる
+const flowTint = new Map([...edgeBatches.keys()].map(type =>
+  [type, new THREE.Color(EDGE_STYLES[type].color).lerp(new THREE.Color(0xffffff), 0.5)]));
+let flowState = { selectedId: null, tau: 0 };
+let flowCount = 0;
+const flowOwners = []; // 粒の添字 → { s, t }
 
 // ---- 凡例 ----
 const legend = document.getElementById('legend');
@@ -1759,14 +1793,16 @@ renderer.domElement.addEventListener('click', ev => {
   if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
   const picked = pickNode(ev);
   if (!picked) { clearSelection(); return; }
-  const n = picked;
+  selectNode(picked);
+});
+function selectNode(n) {
   selectedId = n.id;
   sheetStage = 'peek';
   sheetManual = false;
   renderDetail(n);
   loadWiki(n);
   applyTime();
-});
+}
 
 // ---- ホバー ----
 let hoverPointer = null;
@@ -2239,6 +2275,25 @@ if (engineDebug) {
         lastRestore,
       };
     },
+    edgeFlow() {
+      // 純関数を再計算せず、描画に使うバッファから読む
+      const particles = flowOwners.slice(0, flowCount).map((o, i) => {
+        const x = flowPos.getX(i), y = flowPos.getY(i), z = flowPos.getZ(i);
+        const from = pos.get(o.s), to = pos.get(o.t);
+        const d = _edgeDir.subVectors(to, from);
+        const u = ((x - from.x) * d.x + (y - from.y) * d.y + (z - from.z) * d.z) / (d.lengthSq() || 1);
+        return { s: o.s, t: o.t, u, x, y, z, a: flowColor.getW(i) };
+      });
+      const edges = [...new Set(flowOwners.slice(0, flowCount))].map(o => ({ ...o }));
+      return { active: flowCount > 0, count: flowCount, edges, particles };
+    },
+    select(id) {
+      const n = byId.get(id);
+      if (n && !guideState.active) selectNode(n);
+    },
+    clearSelection() {
+      clearSelection();
+    },
     epochPulse() {
       return epochPulse && {
         nodeId: epochPulse.nodeId,
@@ -2473,6 +2528,29 @@ function applyQuality() {
   }
   appliedTier = quality.tier;
 }
+function flowActiveEdges() {
+  if (!edgeFlowEnabled) return [];
+  return flowEdges(edgeObjs, {
+    selectedId, degree, reduced: reducedMotion, guideActive: guideState.active,
+    epochActive: epochPulse !== null,
+    lineageActive: false, // 系譜の道（#10）の表示中はここを true にする
+  });
+}
+// 次の描画の内容を決める。流す辺が無ければ隠す
+function updateEdgeFlow(records, realDt) {
+  flowState = advanceFlow(flowState, selectedId, realDt);
+  flowCount = writeFlow(records.map(rec => ({
+    s: rec.edge.s, t: rec.edge.t,
+    from: pos.get(rec.edge.s), to: pos.get(rec.edge.t),
+    color: flowTint.get(rec.type), appear: rec.appear,
+  })), flowState.tau, flowPos.array, flowColor.array, flowOwners);
+  flowDots.visible = flowCount > 0;
+  flowGeo.setDrawRange(0, flowCount);
+  if (flowCount > 0) {
+    flowPos.needsUpdate = true;
+    flowColor.needsUpdate = true;
+  }
+}
 function keepAnimating() {
   return spinSpeed !== 0 || glowQuality !== glowTarget()
     || (!guideState.active && sheetOffset.current !== sheetOffset.target) || needsAnotherFrame({
@@ -2483,6 +2561,7 @@ function keepAnimating() {
     introAnimating: introAnimating(),
     guideClockRunning: guideClockRunning(),
     epochPulsing: pulseNeedsFrame(epochPulse, reducedMotion),
+    edgeFlowing: flowNeedsFrame(flowActiveEdges().length > 0, reducedMotion),
     bloomAnimating: bloomNeedsFrame(bloomState),
   });
 }
@@ -2652,6 +2731,10 @@ frame = (rawDt, takeInvalidation) => {
   }
   dispatchBloom({ type: 'tick', dt: realDt });
   if (bloomNeedsFrame(bloomState) || bloomSnap) { dirty = true; perf.count('dirty.bloom'); }
+  const flowing = flowActiveEdges();
+  if (flowNeedsFrame(flowing.length > 0, reducedMotion)) { dirty = true; perf.count('dirty.edgeFlow'); }
+  // 止まった直後の1回は粒を消すために描く
+  else if (flowCount > 0) dirty = true;
   if (!dirty) return keepAnimating();
 
   // 5. ホバー判定（ガイド中は抑止）
@@ -2913,6 +2996,7 @@ frame = (rawDt, takeInvalidation) => {
     }));
   }
   for (const batch of edgeBatches.values()) batch.flushAlphas();
+  updateEdgeFlow(flowing, realDt);
 
   appearPending = pendingNext;
   if (activeSetChanged && !guideState.active) wakePhysics();
