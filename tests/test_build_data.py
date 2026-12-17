@@ -41,5 +41,33 @@ class ThemeTest(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, bad)
             self.assertIn("ValueError", r.stderr)
 
+class ReadmeStatsTest(unittest.TestCase):
+    def build_with_readme(self, readme_text):
+        d = tempfile.mkdtemp()
+        header_n = "id,名前,分野,一言,発見年,年確度,出所W番号,epoch\nA,a,x,d,1,確定,W-1,解説\n"
+        for name, text in (("nodes_merged.csv", header_n), ("edges_merged.csv", HEADER_E),
+                           ("README.md", readme_text)):
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        r = subprocess.run([sys.executable, SCRIPT], cwd=d, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(d, "README.md"), encoding="utf-8") as f:
+            return f.read(), d
+
+    def test_stats_are_stamped(self):
+        text, _ = self.build_with_readme("紹介文。2020-01-01時点で999ノード・999エッジ・エポック999件。続き\n")
+        self.assertIn("1ノード・0エッジ・エポック1件", text)
+        self.assertNotIn("999ノード", text)
+
+    def test_unchanged_counts_leave_readme_untouched(self):
+        original = "紹介文。2020-01-01時点で1ノード・0エッジ・エポック1件。続き\n"
+        text, _ = self.build_with_readme(original)
+        self.assertEqual(text, original)
+
+    def test_no_pattern_is_noop(self):
+        original = "件数の書いていない README\n"
+        text, _ = self.build_with_readme(original)
+        self.assertEqual(text, original)
+
 if __name__ == "__main__":
     unittest.main()
