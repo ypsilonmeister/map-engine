@@ -17,6 +17,8 @@
 - quality_auto.js: 描画品質の段階表と、フレーム時間による自動切り替え（純関数）
 - epoch_pulse.js: エポック表示中の脈動の対象・倍率・上書き規則（純関数）
 - edge_flow.js: 選択ノードに接する辺を流れる光点の対象・位置・描画継続（純関数）
+- year_rank.js: 年の順位（ノード単位のパーセンタイル）の正規化（純関数。年代の明暗と #8 で共有）
+- era_shade.js: 年代の明度勾配（純関数）
 - sheet_offset.js: スマホの詳細ボトムシートの段階と、選択球をシートの上に保つ表示オフセット（純関数）
 - theme.js / style.css: UI の基調色。label_opacity.js: ラベルの不透明度
 
@@ -51,6 +53,8 @@
 `config.js` に `export const EDGE_WIDTH = { base: 1.5, emphasis: 3 }`（CSS px）を置くと辺の太さを変えられます。`EDGE_STYLES[種別].width` はその種別の細線幅を上書きします。
 
 通常表示の線の不透明度は、`EDGE_STYLES[種別].opacity` に一律の倍率を掛けた値です。`config.js` に `export const EDGE_NORMAL_ALPHA_SCALE = 0.6`（既定 0.6、0〜1）を置くと倍率を変えられます。選択時の強調線とガイド表示の線には掛かりません。
+
+ノードの球と脇役の点は、分野色の色相と彩度を保ったまま、古いほど暗く新しいほど明るくします（OKLCH の明度のみ。年のないノードは分野色のまま、グロー・凡例・辺は変わりません）。最古の色も背景とのコントラスト比 3:1 を保ちます。`config.js` に `export const ERA_SHADE = false` を置くと無効に、`{ dark: 0.18, light: 0.04 }`（既定）で下げ幅と上げ幅の上限を変えられます。色域の都合で、幅は分野ごとに異なります。
 
 辺の描画は three の `LineMaterial` のシェーダを書き換えるため、各地図の importmap の `three@0.160.0` 固定が前提です。版を上げて目印が消えた場合は読み込み時に例外になります。
 

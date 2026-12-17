@@ -33,6 +33,7 @@ import {
   BLOOM, bloomSchedule, initBloom, reduceBloom, leftWaiting, bloomAlpha, bloomNeedsFrame, bloomStorageKey,
 } from './bloom.js';
 import { EDGE_FLOW, flowEdges, writeFlow, advanceFlow, flowNeedsFrame } from './edge_flow.js';
+import { eraNodeColors } from './era_shade.js';
 import { getLang, onLangChange } from './lang.js';
 import {
   FREEZE,
@@ -345,6 +346,10 @@ function makeGlowTexture() {
 const glowTex = makeGlowTexture();
 
 // ノード
+// 年代の明暗: 球と脇役の点の色を、分野色の明度だけ年の順位で変えて初期化時に決める（false で無効）
+const nodeColor = CONFIG.ERA_SHADE === false
+  ? new Map(data.nodes.map(n => [n.id, GROUP_COLORS[n.group] ?? 0xffffff]))
+  : eraNodeColors(data.nodes, GROUP_COLORS, { ...CONFIG.ERA_SHADE, background: hexColor(THEME.background) });
 const nodeObjs = new Map();
 const sphereKey = ([w, h]) => `${w}x${h}`;
 const sphereGeos = new Map(QUALITY_TIERS.map(q => [sphereKey(q.sphere), new THREE.SphereGeometry(1, ...q.sphere)]));
@@ -352,7 +357,7 @@ const sphereGeo = sphereGeos.get(sphereKey(quality.settings.sphere));
 for (const n of data.nodes) {
   const deg = degree.get(n.id) ?? 0;
   const baseR = 1.0 + Math.sqrt(deg) * 0.5;
-  const color = GROUP_COLORS[n.group] ?? 0xffffff;
+  const color = nodeColor.get(n.id);
   const grp = new THREE.Group();
   grp.position.copy(pos.get(n.id));
   const mat = new THREE.MeshStandardMaterial({
@@ -369,7 +374,7 @@ for (const n of data.nodes) {
   let glow = null;
   if (deg >= 6) {
     glow = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color, transparent: true, opacity: 0,
+      map: glowTex, color: GROUP_COLORS[n.group] ?? 0xffffff, transparent: true, opacity: 0,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     glow.scale.setScalar(baseR * 6.5);
@@ -404,7 +409,7 @@ const dotColor = new THREE.BufferAttribute(new Float32Array(data.nodes.length * 
 {
   const c = new THREE.Color();
   data.nodes.forEach((n, i) => {
-    c.setHex(GROUP_COLORS[n.group] ?? 0xffffff);
+    c.setHex(nodeColor.get(n.id));
     dotColor.array.set([c.r, c.g, c.b, 0], i * 4);
     const p = pos.get(n.id);
     dotPos.array.set([p.x, p.y, p.z], i * 3);
