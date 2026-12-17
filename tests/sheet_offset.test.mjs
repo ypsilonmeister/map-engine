@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  computeSheetOffsetY, followOffset, sheetTopInCanvas, fullSheetMaxHeight, nextSheetStage,
+  computeSheetOffsetY, followOffset, sheetTopInCanvas, fullSheetMaxHeight, nextSheetStage, SHEET_STRINGS,
 } from '../sheet_offset.js';
 
 const area = { viewTop: 60, sheetTop: 300 };
@@ -54,4 +54,11 @@ test('段階の移り方', () => {
   assert.equal(nextSheetStage('peek', 'swipeDown'), 'closed');
   assert.equal(nextSheetStage('normal', 'swipeUp'), 'full');
   for (const s of ['peek', 'normal', 'full']) assert.equal(nextSheetStage(s, 'close'), 'closed');
+});
+
+test('SHEET_STRINGS は ja/en 両方に sheetExpand と sheetCollapse を持つ', () => {
+  for (const lang of ['ja', 'en']) {
+    assert.ok(SHEET_STRINGS[lang].sheetExpand.length > 0);
+    assert.ok(SHEET_STRINGS[lang].sheetCollapse.length > 0);
+  }
 });

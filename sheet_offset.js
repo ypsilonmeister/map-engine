@@ -1,6 +1,12 @@
 // スマホの詳細ボトムシート: 段階の移り方と、選択球をシートの上に保つ view offset の計算。
 // 純関数のみ（DOM / three.js 非依存）。座標はすべてキャンバス（#stage）基準の CSS px。
 
+/** ハンドルの aria-label の既定文言（地図側の上書きが無いとき用） */
+export const SHEET_STRINGS = Object.freeze({
+  ja: Object.freeze({ sheetExpand: '詳細を広げる', sheetCollapse: '詳細を縮める' }),
+  en: Object.freeze({ sheetExpand: 'Expand details', sheetCollapse: 'Shrink details' }),
+});
+
 /**
  * 目標の縦オフセット。正の値は描画を上へ動かす。
  * nodeY はオフセット 0 のときの球の中心。currentOy で描いて可視領域に収まるなら currentOy を保つ。
