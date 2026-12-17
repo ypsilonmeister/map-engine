@@ -519,6 +519,9 @@ label { font-size: 13px; color: #c6cbdd; display: inline-flex; align-items: cent
   box-shadow: 0 10px 30px rgba(0, 0, 0, .4);
 }
 body.guide-active #detail { display: none; }
+/* 詳細シート用の行。720px 超では箱を作らず、× の配置は従来どおり */
+#detail .sheet-bar { display: contents; }
+#detail .sheet-handle { display: none; }
 #detail .close-btn {
   float: right;
   border: none;
@@ -798,6 +801,61 @@ dialog#epochDialog .epoch-progress.is-held .epoch-progress-fill { opacity: .45; 
     #detail { transition: transform .25s ease; }
   }
   #detail.open { transform: none; }
+  #detail[data-sheet] { padding-top: 0; }
+  #detail[data-sheet="full"] { max-height: var(--sheet-full-max, 44vh); }
+  #detail .sheet-bar {
+    display: flex;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0 -16px;
+    padding: 0 6px 0 50px;
+    background: rgb(var(--surface-deep-rgb));
+  }
+  #detail .sheet-bar .close-btn { float: none; margin: 0; }
+  #detail .sheet-handle {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    touch-action: none;
+  }
+  #detail .sheet-handle::before {
+    content: "";
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: #9aa3bd;
+  }
+  /* 縮小段: ハンドル・名前・× の1行 */
+  #detail[data-sheet="peek"] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 6px;
+    overflow: hidden;
+  }
+  #detail[data-sheet="peek"] > :not(.sheet-bar):not(h2) { display: none; }
+  #detail[data-sheet="peek"] .sheet-bar { display: contents; }
+  #detail[data-sheet="peek"] .sheet-handle { flex: 0 0 44px; }
+  #detail[data-sheet="peek"] h2 {
+    order: 1;
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    line-height: 44px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    touch-action: none;
+  }
+  #detail[data-sheet="peek"] .close-btn { order: 2; flex: 0 0 44px; }
 
   dialog#epochDialog {
     inset: auto 8px 8px 8px;
