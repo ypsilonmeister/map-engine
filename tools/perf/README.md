@@ -55,3 +55,15 @@ MAP_BASE_URL=http://localhost:8000 MAP_ROOT=<root> OUT_DIR=out node interact.mjs
 ```
 
 ヘッドレスでは主スレッドが詰まり、カメラ補間や `prefers-reduced-motion` の change イベントが実時間で遅れることがある。並列に動かすと待ち時間の判定が外れやすいので、地図は1つずつ流すのがよい。
+
+## 光点フロー（`flow.mjs`）
+
+`?edgeFlow=off` と既定（ON）を交互に開き、N000 を選択して一定回転させたときのフレーム時間 p95 の比（合格は ON/OFF ≤ 1.10）を 4 ビューポートで比べる。
+
+```sh
+PLAYWRIGHT=<playwright の index.mjs> node tools/perf/flow.mjs
+```
+
+入力は `fixture_flow/data.json`（500 ノード・600 辺・N000 の次数 30）で、本番最大の地図（492 ノード・580 辺）を上回る。生成手順は `fixture/gen_fixture.py` の冒頭。計測区間の前後で、ON は光点が出ていて 72 粒以上、OFF は 0 粒であることを確かめ、外れた回があれば失敗する。
+
+粒数は辺長で決まる。`EDGE_FLOW` の `speed=14`・`spacing=11` では、この入力の 24 辺で 73 粒になる（上限の 96 粒には届かない）。辺長の中央値は約 28 で、周期約 2 秒・粒 3 個。

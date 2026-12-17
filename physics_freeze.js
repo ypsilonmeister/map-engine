@@ -58,7 +58,8 @@ export function needsAnotherFrame(s) {
     || s.introAnimating
     || s.guideClockRunning
     || s.epochPulsing
-    || s.bloomAnimating,
+    || s.bloomAnimating
+    || s.edgeFlowing,
   );
 }
 
