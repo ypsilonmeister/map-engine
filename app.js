@@ -38,6 +38,7 @@ import {
   writeSegment,
   createPerf,
 } from './physics_freeze.js';
+import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } from './quality_auto.js';
 import {
   t,
   tOr,
@@ -197,6 +198,15 @@ const vel = new Map(data.nodes.map(n => [n.id, new THREE.Vector3()]));
 // ---- シーン ----
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
+// 描画品質の自動調整（?quality=off／0〜3 は計測用の固定）
+const quality = createQualityController({
+  dpr: window.devicePixelRatio || 1,
+  mode: qualityMode(new URLSearchParams(location.search).get('quality')),
+});
+let appliedTier = null;  // 描画に反映済みの段階
+let glowQuality = quality.settings.glow ? 1 : 0; // グローの不透明度に掛ける（フェード用）
+let prevRendered = false; // 直前の rAF フレームで描画したか
+let spinSpeed = 0;        // 計測用の一定速度回転（rad/s、?engineDebug のみ）
 stage.appendChild(renderer.domElement);
 // WebGL コンテキストが復旧したら（休止中でも）入力なしで描き直す。物理は起こさない。
 renderer.domElement.addEventListener('webglcontextrestored', () => {
@@ -325,7 +335,9 @@ const glowTex = makeGlowTexture();
 
 // ノード
 const nodeObjs = new Map();
-const sphereGeo = new THREE.SphereGeometry(1, 26, 18);
+const sphereKey = ([w, h]) => `${w}x${h}`;
+const sphereGeos = new Map(QUALITY_TIERS.map(q => [sphereKey(q.sphere), new THREE.SphereGeometry(1, ...q.sphere)]));
+const sphereGeo = sphereGeos.get(sphereKey(quality.settings.sphere));
 for (const n of data.nodes) {
   const deg = degree.get(n.id) ?? 0;
   const baseR = 1.0 + Math.sqrt(deg) * 0.5;
@@ -350,6 +362,7 @@ for (const n of data.nodes) {
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     glow.scale.setScalar(baseR * 6.5);
+    glow.visible = glowQuality > 0;
     grp.add(glow);
   }
   grp.visible = false;
@@ -2005,8 +2018,23 @@ if (engineDebug) {
           rects: Object.fromEntries([...labelRects].filter(([id]) => labelStore.active.get(id)?.target === 1)
             .map(([id, v]) => [id, { ...v.rect, dx: v.dx, dy: v.dy, tier: v.tier }])),
         },
+        quality: {
+          tier: quality.tier,
+          pixelRatio: renderer.getPixelRatio(),
+          glowQuality,
+          glowsVisible: [...nodeObjs.values()].filter(o => o.glow?.visible).length,
+        },
         lastRestore,
       };
+    },
+    setQualityTier(n) {
+      quality.force(n, performance.now());
+      invalidate();
+    },
+    spin(radPerSec) {
+      spinSpeed = Number(radPerSec) || 0;
+      if (spinSpeed) controls.autoRotate = false;
+      invalidate();
     },
     dragState() {
       return { candidate: dragCandidate, dragId, pointerId: dragPointerId, moved: dragMoved, controlsEnabled: controls.enabled };
@@ -2196,8 +2224,31 @@ function guideClockRunning() {
   const story = Guide.getStory(stories, guideState.storyId);
   return Boolean(story) && guideState.step < Guide.storyStepCount(story) - 1;
 }
+const GLOW_FADE_SEC = 0.4;
+const glowTarget = () => (quality.settings.glow ? 1 : 0);
+function setGlowsVisible(visible) {
+  for (const o of nodeObjs.values()) if (o.glow) o.glow.visible = visible;
+}
+// 段階の適用は描画の直前（同じ rAF 内）だけで行い、作り直したバッファを空のまま合成させない
+function applyQuality() {
+  if (appliedTier === quality.tier) return;
+  const { dpr, sphere, glow } = quality.settings;
+  if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
+  const geo = sphereGeos.get(sphereKey(sphere));
+  for (const o of nodeObjs.values()) o.mesh.geometry = geo;
+  if (glow) setGlowsVisible(true); // 不透明度を上げる前に描画対象へ戻す
+  if (reducedMotion) {
+    glowQuality = glowTarget();
+    setGlowsVisible(glow);
+  }
+  if (appliedTier !== null) {
+    perf.mark('quality');
+    invalidate(); // 静止していても新しい設定で描き直す
+  }
+  appliedTier = quality.tier;
+}
 function keepAnimating() {
-  return needsAnotherFrame({
+  return spinSpeed !== 0 || glowQuality !== glowTarget() || needsAnotherFrame({
     physicsRunning: !physicsFrozen,
     cameraAnimating: camAnim !== null,
     autoRotating: controls.autoRotate,
@@ -2220,6 +2271,12 @@ if (perf.enabled) {
       edges: data.edges.length,
       threshold: FREEZE.speedThreshold,
       holdSec: FREEZE.holdSec,
+      quality: {
+        tier: quality.tier,
+        settings: quality.settings,
+        switches: quality.switches,
+        samples: quality.samples,
+      },
     }),
   };
 }
@@ -2229,6 +2286,16 @@ frame = (rawDt, takeInvalidation) => {
   const dt = Math.min(rawDt, 0.05);     // 物理シミュレーション用（低FPSでも発散させない）
   const realDt = Math.min(rawDt, 0.25); // 演出・カメラ補間・自動送り用（休止・タブ復帰の初回は 0）
   let dirty = false;
+  const wasRendered = prevRendered;
+  prevRendered = false;
+
+  // グローのフェード（最後まで進むように、フェード中は描画する）
+  if (glowQuality !== glowTarget()) {
+    const step = reducedMotion ? 1 : realDt / GLOW_FADE_SEC;
+    glowQuality = glowTarget() ? Math.min(glowQuality + step, 1) : Math.max(glowQuality - step, 0);
+    if (glowQuality === 0) setGlowsVisible(false);
+    dirty = true;
+  }
 
   // 1. 物理更新と収束判定
   if (!physicsFrozen && dt > 0) {
@@ -2330,6 +2397,10 @@ frame = (rawDt, takeInvalidation) => {
       controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
       autoRotateFade = null;
     }
+  }
+  if (spinSpeed) {
+    camera.position.sub(controls.target).applyAxisAngle(camera.up, spinSpeed * realDt).add(controls.target);
+    dirty = true;
   }
   if (controls.update()) { dirty = true; perf.count('dirty.controls'); }
   // 全景を保つ状態では、描画の前に実座標を検査してはみ出す分だけ距離を広げる
@@ -2470,7 +2541,7 @@ frame = (rawDt, takeInvalidation) => {
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve * boost, 0.0001));
         o.mesh.material.opacity = o.appear;
         o.mesh.material.emissiveIntensity = 0.65;
-        if (o.glow) o.glow.material.opacity = 0.55 * o.appear;
+        if (o.glow) o.glow.material.opacity = 0.55 * o.appear * glowQuality;
         o.tag = { y: o.baseR * boost + 1.5, opacity: LABEL.full * o.appear, tier: TIER.force };
         o.label.material.depthTest = false;
         o.label.renderOrder = 2;
@@ -2501,7 +2572,7 @@ frame = (rawDt, takeInvalidation) => {
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve, 0.0001));
         o.mesh.material.opacity = o.appear;
         o.mesh.material.emissiveIntensity = 0.22;
-        if (o.glow) o.glow.material.opacity = 0.5 * o.appear;
+        if (o.glow) o.glow.material.opacity = 0.5 * o.appear * glowQuality;
         o.tag = {
           y: o.baseR + 1.5,
           opacity: labelOpacity({
@@ -2528,7 +2599,7 @@ frame = (rawDt, takeInvalidation) => {
           ? 0.75
           : (isIntroHighlight ? 0.22 + 0.58 * introPulse : 0.22);
         if (o.glow) {
-          o.glow.material.opacity = (isIntroHighlight ? 0.5 + 0.35 * introPulse : 0.5) * o.appear * o.dim;
+          o.glow.material.opacity = (isIntroHighlight ? 0.5 + 0.35 * introPulse : 0.5) * o.appear * o.dim * glowQuality;
         }
         const hovered = id === hoveredId, selected = id === selectedId;
         const baseEmph = labelEmphasis({ hovered, selected, searchHit: o.searchHit, spawnLeft: o.spawnLeft });
@@ -2598,10 +2669,15 @@ frame = (rawDt, takeInvalidation) => {
   appearPending = pendingNext;
   if (activeSetChanged && !guideState.active) wakePhysics();
 
+  const sampleMs = frameSampleGate(wasRendered, true, rawDt);
+  if (sampleMs !== null) quality.sample(sampleMs, performance.now());
+  applyQuality();
   renderer.render(scene, camera);
+  prevRendered = true;
   perf.count('render');
   if (!renderedOnce) {
     renderedOnce = true;
+    quality.start(performance.now());
     perf.mark('firstRender');
   }
   return keepAnimating();
