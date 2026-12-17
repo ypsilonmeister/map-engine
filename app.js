@@ -29,6 +29,9 @@ import * as EpochAuto from './epoch_auto.js';
 import {
   reducePulse, advancePulse, pulseGain, pulseNeedsFrame, nodeOverride, edgeOverride,
 } from './epoch_pulse.js';
+import {
+  BLOOM, bloomSchedule, initBloom, reduceBloom, leftWaiting, bloomAlpha, bloomNeedsFrame, bloomStorageKey,
+} from './bloom.js';
 import { getLang, onLangChange } from './lang.js';
 import {
   FREEZE,
@@ -46,6 +49,7 @@ import {
 } from './sheet_offset.js';
 import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } from './quality_auto.js';
 import {
+  STORAGE_KEY,
   t,
   tOr,
   typeLabel,
@@ -569,6 +573,59 @@ function applyTime({ suppressSpawn = false } = {}) {
   if (visibilityChanged) fitCheckPending = true;
   simStarted = true;
   invalidate();
+}
+
+// ---- 導入演出: 年代順の開花（ノードの不透明度だけを掛ける） ----
+const bloomKey = bloomStorageKey(STORAGE_KEY);
+function readBloomSeen() {
+  try {
+    return window.localStorage.getItem(bloomKey) !== null;
+  } catch {
+    return false;
+  }
+}
+function writeBloomSeen() {
+  try {
+    window.localStorage.setItem(bloomKey, '1');
+  } catch {
+    // ストレージ不可の環境では毎回演出する
+  }
+}
+const bloomStart = bloomSchedule(data.nodes);
+let bloomState = initBloom({ seen: readBloomSeen(), reduced: reducedMotion });
+let bloomSnap = false; // 完了後の最初の描画は必ず行い、ラベルをフェードさせない
+let bloomTimer = null;
+const BLOOM_SKIP_EVENTS = ['pointerdown', 'keydown', 'wheel'];
+const BLOOM_LISTEN = { capture: true, passive: true };
+function dispatchBloom(ev) {
+  const prev = bloomState;
+  bloomState = reduceBloom(prev, ev);
+  if (prev === bloomState) return;
+  if (leftWaiting(prev, bloomState)) {
+    writeBloomSeen();
+    clearTimeout(bloomTimer);
+    if (bloomState.phase === 'running') perf.mark('bloomStart');
+  }
+  if (bloomState.phase === 'done') {
+    bloomSnap = true;
+    perf.mark('bloomDone');
+    for (const type of BLOOM_SKIP_EVENTS) window.removeEventListener(type, skipBloom, BLOOM_LISTEN);
+  }
+}
+// イベントは消費しない（同じ操作でカメラやノード選択がそのまま効く）
+function skipBloom() {
+  dispatchBloom({ type: 'skip' });
+  invalidate();
+}
+if (bloomState.phase !== 'done') {
+  for (const type of BLOOM_SKIP_EVENTS) window.addEventListener(type, skipBloom, BLOOM_LISTEN);
+  // 収束しない端末で暗いままにしない保険（描画の dt は頭打ちがあるので実時間で測る）
+  const params = new URLSearchParams(location.search);
+  const waitSec = (perf.enabled && Number(params.get('bloomWait'))) || BLOOM.waitMaxSec;
+  bloomTimer = setTimeout(() => {
+    dispatchBloom({ type: 'timeout' });
+    invalidate();
+  }, waitSec * 1000);
 }
 
 // ---- 導入 (#intro) ----
@@ -1944,6 +2001,7 @@ reducedQuery.addEventListener('change', ev => {
   guideState = Guide.setReduced(guideState, reducedMotion);
   updateEpochCard(card => EpochAuto.setReduced(card, reducedMotion));
   if (reducedMotion) {
+    dispatchBloom({ type: 'reduced' });
     controls.autoRotate = false;
     autoRotateFade = null;
     controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
@@ -2317,6 +2375,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
       .map(id => ({ id, tier: TIER.force }));
     labelStore.reconcile(entries);
     labelStore.finish(); // 主役はフェードさせず、それ以外は即時に消す
+    bloomSnap = false;
     for (const { id } of entries) Object.assign(nodeObjs.get(id), { nudgeX: 0, nudgeY: 0 });
     labelRects = new Map();
   } else {
@@ -2348,9 +2407,10 @@ function updateLabels(focus, activeCur, W, H, dt) {
     }
     labelRects = placed;
     labelStore.reconcile(shown);
-    if (epochLabelSnap) {
+    if (epochLabelSnap || bloomSnap) {
       labelStore.finish();
       epochLabelSnap = false;
+      bloomSnap = false;
     }
     pending = labelStore.step(dt, reducedMotion);
   }
@@ -2423,6 +2483,7 @@ function keepAnimating() {
     introAnimating: introAnimating(),
     guideClockRunning: guideClockRunning(),
     epochPulsing: pulseNeedsFrame(epochPulse, reducedMotion),
+    bloomAnimating: bloomNeedsFrame(bloomState),
   });
 }
 
@@ -2585,6 +2646,12 @@ frame = (rawDt, takeInvalidation) => {
   if (appearPending) { dirty = true; perf.count('dirty.appear'); }
   epochPulse = advancePulse(epochPulse, realDt);
   if (pulseNeedsFrame(epochPulse, reducedMotion)) { dirty = true; perf.count('dirty.epochPulse'); }
+  // 開花は配置の確定と、凍結時の fit アニメ終了の両方を待って始める
+  if (bloomState.phase === 'waiting' && frozenOnce && camAnim?.type !== 'settle') {
+    dispatchBloom({ type: 'ready' });
+  }
+  dispatchBloom({ type: 'tick', dt: realDt });
+  if (bloomNeedsFrame(bloomState) || bloomSnap) { dirty = true; perf.count('dirty.bloom'); }
   if (!dirty) return keepAnimating();
 
   // 5. ホバー判定（ガイド中は抑止）
@@ -2703,6 +2770,8 @@ frame = (rawDt, takeInvalidation) => {
     o.spawnLeft = Math.max(o.spawnLeft - dt, 0);
     if (o.appear !== target || o.spawnLeft > 0) pendingNext = true;
 
+    o.mesh.visible = true;
+
     if (inGuideFocus && activeCur) {
       const isProtag = id === activeCur.idA || id === activeCur.idB;
       if (isProtag) {
@@ -2760,6 +2829,9 @@ frame = (rawDt, takeInvalidation) => {
     } else {
       // 通常表示（origin/main と同じ規則 + 導入の強調）
       o.group.visible = vis;
+      const bloom = bloomAlpha(bloomState, bloomStart.get(id));
+      // 不透明度0の球が深度を書いて辺を欠けさせないようにする
+      o.mesh.visible = bloom > 0;
       if (vis) {
         const ov = nodeOverride(epochPulse, id, { reduced: reducedMotion, major: o.major });
         const isIntroHighlight = !ov && id === introHighlightId && introPulse > 0;
@@ -2770,13 +2842,13 @@ frame = (rawDt, takeInvalidation) => {
         const boost = ov ? ov.boost : selected ? SELECTED_BOOST : (isIntroHighlight ? 1 + 0.25 * introPulse : 1);
         const scaleCurve = reducedMotion ? 1 : easeOutBack(Math.min(o.appear, 1));
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve * boost, 0.0001));
-        o.mesh.material.opacity = o.appear * dim;
+        o.mesh.material.opacity = o.appear * dim * bloom;
         o.mesh.material.emissiveIntensity = ov ? 0.22 * ov.gain : selected
           ? 0.75
           : (isIntroHighlight ? 0.22 + 0.58 * introPulse : 0.22);
         if (o.glow) {
           o.glow.material.opacity = (isIntroHighlight ? 0.5 + 0.35 * introPulse : 0.5)
-            * o.appear * dim * glowQuality * (ov?.gain ?? 1);
+            * o.appear * dim * glowQuality * (ov?.gain ?? 1) * bloom;
         }
         const baseEmph = ov ? ov.emphasis : labelEmphasis({ hovered, selected, searchHit, spawnLeft: o.spawnLeft });
         const emph = isIntroHighlight ? Math.max(baseEmph, introPulse) : baseEmph;
@@ -2789,7 +2861,7 @@ frame = (rawDt, takeInvalidation) => {
           opacity: labelOpacity({
             major: o.major, deg: o.deg, dist: camera.position.distanceTo(o.group.position),
             dim, appear: o.appear, emphasis: emph,
-          }),
+          }) * bloom,
           tier,
         };
         o.label.material.depthTest = !(hovered || selected || searchHit || (isIntroHighlight && introPulse > 0.3));
