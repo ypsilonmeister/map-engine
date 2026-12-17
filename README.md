@@ -13,6 +13,7 @@
 - physics_freeze.js: 物理の収束凍結・オンデマンド描画の予約・動きを減らす設定の静止配置・辺バッファ更新・計測カウンタ（純関数）
 - edge_batch.js / edge_style.js: 辺を「種別 × 細線／太線」の LineSegments2 に束ね、辺ごとの不透明度を属性で持つ
 - label_layout.js: ラベルの間引き（衝突判定・画面端への寄せ）とテクスチャの枠
+- quality_auto.js: 描画品質の段階表と、フレーム時間による自動切り替え（純関数）
 - theme.js / style.css: UI の基調色。label_opacity.js: ラベルの不透明度
 
 ## 使っているリポジトリ
@@ -55,8 +56,24 @@
 
 - epoch_auto.js: 滞在時間・カード状態・到達イベント（純関数）
 
+## 描画品質の自動調整
+
+連続して描画したフレームの間隔を見て、重い端末では品質段階を下げます。手動の設定 UI はありません。
+
+| 段階 | 描画 DPR の上限 | 球の分割 | グロー |
+|---|---|---|---|
+| 0 high | 2 | 26×18 | あり |
+| 1 medium | 1.5 | 16×12 | あり |
+| 2 low | 1 | 12×8 | あり |
+| 3 lowest | 1 | 12×8 | なし（0.4 秒でフェード） |
+
+直近の窓（10 サンプル以上かつ 1 秒以上）の p95 が 25ms を超えたら 1 段下げ、18ms 未満が 8 秒続いたら 1 段上げます。切り替え間隔は 2 秒以上で、上げてすぐ下がると次の上げの待ちは倍（最大 64 秒）になります。最下段まで下げても p95 が（下げる途中の最大値と比べて）10% 以上改善しなければ（CPU 律速や 30fps 固定の端末）段階 0 に戻し、60 秒、120 秒の間隔をおいて再試行します。3 回効かなければ、そのページ表示中は下げません。静止中は描画しないので段階は変わりません。
+
+演出を段階に結びつけるときは、`quality_auto.js` の `QUALITY_TIERS` に列を足し、`app.js` の `applyQuality` で `quality.settings` の値を反映します。実効設定が同じになる段階は自動で畳まれます。
+
 ## 開発時の確認
 
 - エンジン直下で `node --test tests/*.test.mjs` と `python3 -m unittest discover -s tests`、各地図のルートで `node engine/tests/og_check.mjs <リポジトリ名>` を実行します。
-- 地図の URL に `?engineDebug` を付けたときだけ、`window.__mapEngineDebug` の `nodeScreenPos(id)`（ビューポート内の CSS px）、`nodeWorldPos(id)`、`dragState()` で座標とドラッグ状態、`stats()` でカメラ状態・収まり・描画回数・ラベルの枚数と矩形を読み取れます。
+- 地図の URL に `?engineDebug` を付けたときだけ、`window.__mapEngineDebug` の `nodeScreenPos(id)`（ビューポート内の CSS px）、`nodeWorldPos(id)`、`dragState()` で座標とドラッグ状態、`stats()` でカメラ状態・収まり・描画回数・ラベルの枚数と矩形を読み取れます。`setQualityTier(n)` は品質段階を固定し、`spin(radPerSec)` はカメラを注視点の周りに回し続けます。
+- 地図の URL に `?quality=off`（段階 0 固定）または `?quality=0`〜`3` を付けると、自動調整を止めて比較できます（計測用）。
 - 地図の URL に `?perf=1` を付けたときだけ、`window.__mapPerf.snapshot()` で物理・同期・描画・バッファ更新の累積回数を読み取れます。手順と比較元用パッチは `tools/perf/` にあります。
