@@ -29,6 +29,12 @@ export function t(lang, key, ...args) {
   return typeof val === 'function' ? val(...args) : val;
 }
 
+// 地図の STRINGS にないエンジン追加の文言用。登録があればそちらを優先する。
+export function tOr(lang, key, fallback) {
+  assertLang(lang);
+  return Object.hasOwn(STRINGS[lang], key) ? t(lang, key) : fallback;
+}
+
 export function typeLabel(lang, type) {
   assertLang(lang);
   if (!Object.hasOwn(TYPE_LABELS, type)) {

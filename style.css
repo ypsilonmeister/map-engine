@@ -612,6 +612,8 @@ dialog#epochDialog {
   font-size: 13px;
   line-height: 1.55;
   overflow: hidden;
+  --epoch-progress-h: 3px;
+  padding-bottom: calc(14px + var(--epoch-progress-h));
 }
 dialog#epochDialog[open] {
   display: flex;
@@ -660,7 +662,28 @@ dialog#epochDialog .dialog-actions {
   margin: 0;
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
 }
+dialog#epochDialog #epochAutoToggle {
+  min-width: 44px;
+  min-height: 44px;
+}
+dialog#epochDialog .epoch-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--epoch-progress-h);
+  pointer-events: none;
+  background: rgba(var(--accent-rgb), .18);
+}
+dialog#epochDialog .epoch-progress-fill {
+  height: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, var(--accent-2), var(--accent));
+}
+dialog#epochDialog .epoch-progress.is-held .epoch-progress-fill { opacity: .45; }
 
 /* ---- 圧縮表示 (狭幅または低高: モバイル縦・横) ---- */
 @media (max-width: 720px), (max-height: 480px) {
