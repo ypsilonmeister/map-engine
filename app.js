@@ -39,7 +39,7 @@ import {
   createPerf,
 } from './physics_freeze.js';
 import {
-  computeSheetOffsetY, followOffset, sheetTopInCanvas, fullSheetMaxHeight, nextSheetStage,
+  computeSheetOffsetY, followOffset, sheetTopInCanvas, fullSheetMaxHeight, nextSheetStage, SHEET_STRINGS,
 } from './sheet_offset.js';
 import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } from './quality_auto.js';
 import {
@@ -1636,8 +1636,8 @@ function setSheetStage(next) {
   if (handle) {
     handle.setAttribute('aria-expanded', String(next !== 'peek'));
     handle.setAttribute('aria-label', next === 'full'
-      ? tOr(lang, 'sheetCollapse', lang === 'en' ? 'Shrink details' : '詳細を縮める')
-      : tOr(lang, 'sheetExpand', lang === 'en' ? 'Expand details' : '詳細を広げる'));
+      ? tOr(lang, 'sheetCollapse', SHEET_STRINGS[lang].sheetCollapse)
+      : tOr(lang, 'sheetExpand', SHEET_STRINGS[lang].sheetExpand));
   }
   refreshSheetGeom();
 }
