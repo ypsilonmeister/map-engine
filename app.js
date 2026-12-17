@@ -26,6 +26,9 @@ import {
   epochCardView,
 } from './epoch.js';
 import * as EpochAuto from './epoch_auto.js';
+import {
+  reducePulse, advancePulse, pulseGain, pulseNeedsFrame, nodeOverride, edgeOverride,
+} from './epoch_pulse.js';
 import { getLang, onLangChange } from './lang.js';
 import {
   FREEZE,
@@ -605,6 +608,18 @@ if (engineDebug) {
     if (epochEventLog.length > 20) epochEventLog.shift();
   });
 }
+// エポック表示中の脈動と減光。選択・検索の状態は書き換えず、描画で上書きする
+let epochPulse = null;
+let epochLabelSnap = false; // 到達・離脱の次の描画ではラベルをフェードさせない
+epochEvents.on(ev => {
+  epochPulse = reducePulse(epochPulse, ev, {
+    edges: data.edges.filter(edgeVisible),
+    isVisible: id => nodeObjs.get(id).timeVisible,
+    degree: id => nodeObjs.get(id).deg,
+  });
+  epochLabelSnap = true;
+  invalidate();
+});
 let epochCard = null;
 let epochCardNodeId = null;
 let epochCardRaf = null;
@@ -2166,6 +2181,14 @@ if (engineDebug) {
         lastRestore,
       };
     },
+    epochPulse() {
+      return epochPulse && {
+        nodeId: epochPulse.nodeId,
+        related: [...epochPulse.related],
+        t: epochPulse.t,
+        gain: pulseGain(epochPulse, reducedMotion),
+      };
+    },
     setQualityTier(n) {
       quality.force(n, performance.now());
       invalidate();
@@ -2325,6 +2348,10 @@ function updateLabels(focus, activeCur, W, H, dt) {
     }
     labelRects = placed;
     labelStore.reconcile(shown);
+    if (epochLabelSnap) {
+      labelStore.finish();
+      epochLabelSnap = false;
+    }
     pending = labelStore.step(dt, reducedMotion);
   }
 
@@ -2395,6 +2422,7 @@ function keepAnimating() {
     appearPending,
     introAnimating: introAnimating(),
     guideClockRunning: guideClockRunning(),
+    epochPulsing: pulseNeedsFrame(epochPulse, reducedMotion),
   });
 }
 
@@ -2555,6 +2583,8 @@ frame = (rawDt, takeInvalidation) => {
   // ここまでに届いた再描画要求は当該描画にまとめる
   if (takeInvalidation()) { dirty = true; perf.count('dirty.invalidate'); }
   if (appearPending) { dirty = true; perf.count('dirty.appear'); }
+  epochPulse = advancePulse(epochPulse, realDt);
+  if (pulseNeedsFrame(epochPulse, reducedMotion)) { dirty = true; perf.count('dirty.epochPulse'); }
   if (!dirty) return keepAnimating();
 
   // 5. ホバー判定（ガイド中は抑止）
@@ -2731,34 +2761,39 @@ frame = (rawDt, takeInvalidation) => {
       // 通常表示（origin/main と同じ規則 + 導入の強調）
       o.group.visible = vis;
       if (vis) {
-        const isIntroHighlight = id === introHighlightId && introPulse > 0;
-        const boost = id === selectedId ? SELECTED_BOOST : (isIntroHighlight ? 1 + 0.25 * introPulse : 1);
+        const ov = nodeOverride(epochPulse, id, { reduced: reducedMotion, major: o.major });
+        const isIntroHighlight = !ov && id === introHighlightId && introPulse > 0;
+        const selected = !ov && id === selectedId;
+        const hovered = !ov && id === hoveredId;
+        const searchHit = !ov && o.searchHit;
+        const dim = ov ? ov.dim : o.dim;
+        const boost = ov ? ov.boost : selected ? SELECTED_BOOST : (isIntroHighlight ? 1 + 0.25 * introPulse : 1);
         const scaleCurve = reducedMotion ? 1 : easeOutBack(Math.min(o.appear, 1));
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve * boost, 0.0001));
-        o.mesh.material.opacity = o.appear * o.dim;
-        o.mesh.material.emissiveIntensity = id === selectedId
+        o.mesh.material.opacity = o.appear * dim;
+        o.mesh.material.emissiveIntensity = ov ? 0.22 * ov.gain : selected
           ? 0.75
           : (isIntroHighlight ? 0.22 + 0.58 * introPulse : 0.22);
         if (o.glow) {
-          o.glow.material.opacity = (isIntroHighlight ? 0.5 + 0.35 * introPulse : 0.5) * o.appear * o.dim * glowQuality;
+          o.glow.material.opacity = (isIntroHighlight ? 0.5 + 0.35 * introPulse : 0.5)
+            * o.appear * dim * glowQuality * (ov?.gain ?? 1);
         }
-        const hovered = id === hoveredId, selected = id === selectedId;
-        const baseEmph = labelEmphasis({ hovered, selected, searchHit: o.searchHit, spawnLeft: o.spawnLeft });
+        const baseEmph = ov ? ov.emphasis : labelEmphasis({ hovered, selected, searchHit, spawnLeft: o.spawnLeft });
         const emph = isIntroHighlight ? Math.max(baseEmph, introPulse) : baseEmph;
-        const tier = labelTier({
-          hovered, selected, intro: isIntroHighlight, searchHit: o.searchHit, timeVisible: o.timeVisible,
+        const tier = ov ? ov.tier : labelTier({
+          hovered, selected, intro: isIntroHighlight, searchHit, timeVisible: o.timeVisible,
           forceHits, neighbor: o.neighbor, spawnLeft: o.spawnLeft, major: o.major,
         });
         o.tag = {
           y: o.baseR * boost + 1.5,
           opacity: labelOpacity({
             major: o.major, deg: o.deg, dist: camera.position.distanceTo(o.group.position),
-            dim: o.dim, appear: o.appear, emphasis: emph,
+            dim, appear: o.appear, emphasis: emph,
           }),
           tier,
         };
-        o.label.material.depthTest = !(hovered || selected || o.searchHit || (isIntroHighlight && introPulse > 0.3));
-        o.label.renderOrder = hovered || selected ? 2 : (o.searchHit || isIntroHighlight ? 1 : 0);
+        o.label.material.depthTest = !(hovered || selected || searchHit || (isIntroHighlight && introPulse > 0.3));
+        o.label.renderOrder = hovered || selected ? 2 : (searchHit || isIntroHighlight ? 1 : 0);
       } else {
         o.tag.opacity = 0;
       }
@@ -2798,7 +2833,7 @@ frame = (rawDt, takeInvalidation) => {
       mode: edgeMode,
       opacity: EDGE_STYLES[rec.type].opacity,
       appear: rec.appear,
-      dim: rec.dim,
+      dim: edgeOverride(epochPulse, e.s, e.t)?.dim ?? rec.dim,
       normalScale: EDGE_NORMAL_ALPHA_SCALE,
       active: focus && ((e.s === activeCur.idA && e.t === activeCur.idB)
         || (e.s === activeCur.idB && e.t === activeCur.idA)),
