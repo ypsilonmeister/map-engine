@@ -2,7 +2,7 @@
 
 export const EDGE_FLOW = Object.freeze({
   speed: 14,        // ワールド単位/秒
-  spacing: 11,      // 粒の間隔の目安（ワールド単位）
+  spacing: 10,      // 粒の間隔の目安（ワールド単位）
   minCycleSec: 0.8,
   maxCycleSec: 4.0,
   maxPerEdge: 4,
