@@ -25,6 +25,7 @@ import {
   epochsBetween,
   epochCardView,
 } from './epoch.js';
+import * as EpochAuto from './epoch_auto.js';
 import { getLang, onLangChange } from './lang.js';
 import {
   FREEZE,
@@ -39,6 +40,7 @@ import {
 } from './physics_freeze.js';
 import {
   t,
+  tOr,
   typeLabel,
   groupDisplayName,
   confLabel,
@@ -576,7 +578,112 @@ slider.addEventListener('input', () => { dismissIntro(); prologueYear = null; ap
 typeSel.addEventListener('change', () => { dismissIntro(); applyTime(); });
 searchBox.addEventListener('input', () => { dismissIntro(); applyTime(); });
 
-function showNextEpoch() {
+// ---- エポックの自動送り ----
+const engineDebug = new URLSearchParams(location.search).has('engineDebug');
+const epochEvents = EpochAuto.createEpochEvents();
+const epochEventLog = [];
+if (engineDebug) {
+  epochEvents.on(ev => {
+    epochEventLog.push(ev);
+    if (epochEventLog.length > 20) epochEventLog.shift();
+  });
+}
+let epochCard = null;
+let epochCardNodeId = null;
+let epochCardRaf = null;
+let epochCardLast = null;
+let epochMouse = null; // { x, y }。マウスのときだけ持つ
+
+const epochProgressEl = document.createElement('div');
+epochProgressEl.id = 'epochProgress';
+epochProgressEl.className = 'epoch-progress';
+epochProgressEl.setAttribute('aria-hidden', 'true');
+const epochProgressFill = document.createElement('div');
+epochProgressFill.className = 'epoch-progress-fill';
+epochProgressEl.appendChild(epochProgressFill);
+epochDialog.appendChild(epochProgressEl);
+
+const epochAutoBtn = document.createElement('button');
+epochAutoBtn.type = 'button';
+epochAutoBtn.id = 'epochAutoToggle';
+epochAutoBtn.className = 'btn-secondary';
+epochActionBtn.before(epochAutoBtn);
+
+// 毎フレーム呼ぶので、変わったときだけ DOM を書く
+function renderEpochCard() {
+  epochProgressFill.style.transform = `scaleX(${EpochAuto.progress(epochCard)})`;
+  epochProgressEl.classList.toggle('is-held', !EpochAuto.running(epochCard));
+  const playingIntent = EpochAuto.intentPlaying(epochCard);
+  const key = playingIntent ? 'epochAutoPause' : 'epochAutoResume';
+  const label = tOr(lang, key, EpochAuto.EPOCH_AUTO_STRINGS[lang][key]);
+  if (epochAutoBtn.getAttribute('aria-label') !== label) {
+    epochAutoBtn.setAttribute('aria-label', label);
+    epochAutoBtn.textContent = playingIntent ? '⏸' : '▶';
+  }
+}
+function updateEpochCard(fn) {
+  if (!epochCard || !epochDialog.open) return;
+  epochCard = fn(epochCard);
+  renderEpochCard();
+}
+function stopEpochCardLoop() {
+  cancelAnimationFrame(epochCardRaf);
+  epochCardRaf = null;
+}
+function epochCardFrame(now) {
+  const dt = epochCardLast === null ? 0 : Math.min(Math.max(now - epochCardLast, 0) / 1000, 0.25);
+  epochCardLast = now;
+  // ::backdrop はヒットテスト上ダイアログ自身なので、ホバーはカードの矩形と座標で判定する
+  const inside = epochMouse !== null
+    && EpochAuto.pointInRect(epochMouse.x, epochMouse.y, epochDialog.getBoundingClientRect());
+  epochCard = inside ? EpochAuto.hold(epochCard, 'hover') : EpochAuto.release(epochCard, 'hover');
+  const step = EpochAuto.tick(epochCard, dt);
+  epochCard = step.card;
+  renderEpochCard();
+  if (step.advance) {
+    epochCardRaf = null;
+    epochDialog.close('auto');
+    return;
+  }
+  epochCardRaf = requestAnimationFrame(epochCardFrame);
+}
+function startEpochCard(n, text, prevReason) {
+  stopEpochCardLoop();
+  const chars = EpochAuto.countReadingChars(text, lang);
+  const dwell = EpochAuto.epochDwellSec(chars, lang);
+  epochCard = EpochAuto.createCard({
+    dwell,
+    ...EpochAuto.nextCardInit({
+      batchHead: prevReason === null, reduced: reducedMotion, prev: epochCard, prevReason,
+    }),
+  });
+  if (document.hidden) epochCard = EpochAuto.hold(epochCard, 'hidden');
+  epochCardNodeId = n.id;
+  epochCardLast = null;
+  renderEpochCard();
+  if (engineDebug) console.debug('epoch dwell', { nodeId: n.id, lang, chars, dwell });
+  epochCardRaf = requestAnimationFrame(epochCardFrame);
+}
+
+window.addEventListener('pointermove', ev => {
+  if (ev.pointerType === 'mouse') epochMouse = { x: ev.clientX, y: ev.clientY };
+});
+window.addEventListener('pointerdown', ev => {
+  if (ev.pointerType !== 'mouse') epochMouse = null;
+}, true);
+document.addEventListener('pointerout', ev => {
+  if (ev.relatedTarget === null) epochMouse = null;
+});
+epochBody?.addEventListener('click', ev => {
+  if (!ev.target.closest('button, a')) updateEpochCard(EpochAuto.toggle);
+});
+epochAutoBtn.addEventListener('click', () => updateEpochCard(EpochAuto.toggle));
+document.addEventListener('visibilitychange', () => {
+  updateEpochCard(card => (document.hidden ? EpochAuto.hold : EpochAuto.release)(card, 'hidden'));
+});
+
+// prevReason: 同じバッチの直前のカードの閉じ方（'auto' | 'manual'）。バッチの先頭は null
+function showNextEpoch(prevReason = null) {
   const n = epochQueue[0];
   if (!n) return;
   const nt = nodeText(lang, n);
@@ -596,13 +703,24 @@ function showNextEpoch() {
   epochActionBtn.textContent = actionLabel;
   if (!epochDialog.open) epochDialog.showModal();
   if (epochBody) epochBody.scrollTop = 0;
+  startEpochCard(n, nt.epoch, prevReason);
+  epochEvents.emit({
+    type: 'arrive',
+    nodeId: n.id,
+    index: epochBatchTotal - epochQueue.length,
+    total: epochBatchTotal,
+    mode: epochCard.mode,
+  });
 }
 
 epochDialog.addEventListener('close', () => {
+  stopEpochCardLoop();
+  const reason = epochDialog.returnValue === 'auto' ? 'auto' : 'manual';
   epochDialog.returnValue = '';
+  epochEvents.emit({ type: 'leave', nodeId: epochCardNodeId, reason });
   epochQueue.shift();
   if (epochQueue.length > 0) {
-    showNextEpoch();
+    showNextEpoch(reason);
   } else {
     epochBatchTotal = 0;
   }
@@ -1672,6 +1790,7 @@ function syncPositions() {
 reducedQuery.addEventListener('change', ev => {
   reducedMotion = ev.matches;
   guideState = Guide.setReduced(guideState, reducedMotion);
+  updateEpochCard(card => EpochAuto.setReduced(card, reducedMotion));
   if (reducedMotion) {
     controls.autoRotate = false;
     autoRotateFade = null;
@@ -1851,8 +1970,9 @@ window.addEventListener('pointercancel', cancelDrag);
 renderer.domElement.addEventListener('lostpointercapture', cancelDrag);
 window.addEventListener('blur', () => endDrag({ inertia: false }));
 
-if (new URLSearchParams(location.search).has('engineDebug')) {
+if (engineDebug) {
   window.__mapEngineDebug = Object.freeze({
+    epochEvents: epochEventLog,
     nodeScreenPos(id) {
       const point = pos.get(id)?.clone().project(camera);
       if (!point) return null;

@@ -49,6 +49,12 @@
 
 辺の描画は three の `LineMaterial` のシェーダを書き換えるため、各地図の importmap の `three@0.160.0` 固定が前提です。版を上げて目印が消えた場合は読み込み時に例外になります。
 
+## エポックの自動送り
+
+年代再生で出るエポックは `clamp(1.5 + 文字数 / 読み速度, 5, 24)` 秒で次へ進みます（読み速度は ja 7字/秒・en 15字/秒、文字数は表示中の本文）。残り時間はカード下端の帯で示します。カードへのマウスオーバー、別タブへの切り替え、本文のクリック・タップ、⏸ ボタンで止まります。「次へ」で手送りした後は、そのバッチの残りは手動になります。動きを減らす設定では、バッチの先頭が一時停止で始まります。到達の通知はエンジン内の `epochEvents`（`arrive` / `leave`）で、`?engineDebug` では `window.__mapEngineDebug.epochEvents` に直近20件が残ります。
+
+- epoch_auto.js: 滞在時間・カード状態・到達イベント（純関数）
+
 ## 開発時の確認
 
 - エンジン直下で `node --test tests/*.test.mjs` と `python3 -m unittest discover -s tests`、各地図のルートで `node engine/tests/og_check.mjs <リポジトリ名>` を実行します。
