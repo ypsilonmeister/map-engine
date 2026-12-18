@@ -34,6 +34,9 @@ import {
 } from './bloom.js';
 import { EDGE_FLOW, flowEdges, writeFlow, advanceFlow, flowNeedsFrame } from './edge_flow.js';
 import { eraNodeColors } from './era_shade.js';
+import {
+  resolveBackgroundTexture, loadTextureImage, gpuBytes, bgTextureEnabled,
+} from './background_texture.js';
 import { createViewMode, toggleViewMode, stepViewMode, targetZScale, VIEW_MODE_STRINGS } from './view_mode.js';
 import {
   HIST, HIST_STRINGS, histBinCount, yearHistogram, binAtX, centroid, histVisible, easeOutCubic,
@@ -258,7 +261,10 @@ const pos = new Map();
 const vel = new Map(data.nodes.map(n => [n.id, new THREE.Vector3()]));
 
 // ---- シーン ----
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+// 背景の質感がある地図だけキャンバスを透明にし、背景色と質感は DOM 層（#stage 側）が持つ（毎フレームの全画面描画を避ける）
+const bgTextureCfg = bgTextureEnabled(location.search)
+  ? resolveBackgroundTexture(CONFIG.BACKGROUND_TEXTURE) : { value: null, reason: null };
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: Boolean(bgTextureCfg.value) });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
 // 描画品質の自動調整（?quality=off／0〜3 は計測用の固定）
 const quality = createQualityController({
@@ -276,7 +282,12 @@ renderer.domElement.addEventListener('webglcontextrestored', () => {
   invalidate();
 });
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(THEME.background);
+if (bgTextureCfg.value) {
+  stage.style.backgroundColor = THEME.background;
+  renderer.setClearColor(0x000000, 0);
+} else {
+  scene.background = new THREE.Color(THEME.background);
+}
 scene.fog = new THREE.FogExp2(THEME.background, 0.0013);
 const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 4000);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -337,6 +348,28 @@ if (THEME.stars !== null) {
   }));
   scene.add(stars);
 }
+
+// ---- 背景の質感（絵柄・不透明度・タイル寸法は地図側 config.js の BACKGROUND_TEXTURE） ----
+// 静止した質感なので WebGL では描かず、キャンバスの奥の DOM 層に1枚置く（フレームごとの再描画は不要）。
+const bgTexture = { layer: null };
+function setupBackgroundTexture() {
+  const { value: cfg, reason } = bgTextureCfg;
+  if (reason) console.warn('Invalid BACKGROUND_TEXTURE:', reason);
+  if (!cfg) return;
+  loadTextureImage(cfg)
+    .then(({ blob, width, height }) => {
+      const layer = document.createElement('div');
+      layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;'
+        + `background-image:url("${URL.createObjectURL(blob)}");background-size:${cfg.tile}px ${cfg.tile}px;`
+        + `background-repeat:repeat;opacity:${cfg.opacity}`;
+      stage.insertBefore(layer, renderer.domElement);
+      renderer.domElement.style.position = 'relative';
+      Object.assign(bgTexture, { layer, tile: cfg.tile, opacity: cfg.opacity, width, height });
+    })
+    .catch(err => console.warn('BACKGROUND_TEXTURE not used:', err.message));
+}
+setupBackgroundTexture();
+// ---- 背景の質感ここまで ----
 
 // 文字寸法はテクスチャと別に持つ（衝突判定・タグ配置・カメラの fit はテクスチャ無しで行う）
 const LABEL_FONT = '28px sans-serif';
@@ -2515,6 +2548,13 @@ window.addEventListener('blur', () => endDrag({ inertia: false }));
 if (engineDebug) {
   window.__mapEngineDebug = Object.freeze({
     epochEvents: epochEventLog,
+    bgTexture() {
+      return {
+        loaded: Boolean(bgTexture.layer), opacity: bgTexture.opacity ?? null, tile: bgTexture.tile ?? null,
+        width: bgTexture.width ?? null, height: bgTexture.height ?? null,
+        gpuBytes: bgTexture.width ? gpuBytes(bgTexture.width, bgTexture.height) : 0,
+      };
+    },
     nodeScreenPos(id) {
       const point = pos.get(id)?.clone().project(camera);
       if (!point) return null;

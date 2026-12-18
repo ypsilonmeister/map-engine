@@ -191,3 +191,6 @@ export const CONF_LABELS = {
   'プロジェクト': { ja: 'プロジェクト', en: 'Project' },
   '表示用ハブ': { ja: '表示用ハブ', en: 'Display hub' },
 };
+
+// 背景の質感（Issue #12）。絵柄・不透明度・タイル寸法は地図側のこの定義で決める。
+export const BACKGROUND_TEXTURE = { src: 'bg_texture.png', opacity: 0.05, tile: 256 };
