@@ -97,6 +97,12 @@ const aboutDialog = document.getElementById('aboutDialog');
 const epochOffChk = document.getElementById('epochOffChk');
 const epochDialog = document.getElementById('epochDialog');
 const epochBody = epochDialog.querySelector('.epoch-body');
+// エポック表示中は地図（#stage）だけを触れなくする盾。ヘッダーや詳細などの UI は生かす
+const epochShield = document.createElement('div');
+epochShield.id = 'epochShield';
+epochShield.setAttribute('aria-hidden', 'true');
+stage.appendChild(epochShield);
+epochShield.addEventListener('click', () => { if (epochDialog.open) epochDialog.close(); });
 const epochCountEl = document.getElementById('epochCount');
 const epochYearEl = document.getElementById('epochYear');
 const epochTitleEl = document.getElementById('epochTitle');
@@ -718,6 +724,7 @@ epochEvents.on(ev => {
 });
 let epochCard = null;
 let epochCardNodeId = null;
+let epochAutoRotateHold = null; // エポック表示前に自動回転していたか（バッチ終了で戻す）
 let epochCardRaf = null;
 let epochCardLast = null;
 let epochMouse = null; // { x, y }。マウスのときだけ持つ
@@ -829,7 +836,14 @@ function showNextEpoch(prevReason = null) {
   epochCountEl.textContent = counter;
   epochCountEl.hidden = !counter;
   epochActionBtn.textContent = actionLabel;
-  if (!epochDialog.open) epochDialog.showModal();
+  if (!epochDialog.open) {
+    // モーダルにせず、地図だけを盾で塞ぐ（他の UI は操作できるままにする）
+    epochDialog.show();
+    document.body.classList.add('epoch-open');
+    // おおもとの再生は年送りが既に止まる。カメラの自動回転も表示中だけ止める
+    if (epochAutoRotateHold === null) epochAutoRotateHold = controls.autoRotate;
+    controls.autoRotate = false;
+  }
   if (epochBody) epochBody.scrollTop = 0;
   startEpochCard(n, nt.epoch, prevReason);
   epochEvents.emit({
@@ -851,7 +865,17 @@ epochDialog.addEventListener('close', () => {
     showNextEpoch(reason);
   } else {
     epochBatchTotal = 0;
+    document.body.classList.remove('epoch-open');
+    if (epochAutoRotateHold !== null) {
+      controls.autoRotate = autoRotateAllowed(epochAutoRotateHold);
+      epochAutoRotateHold = null;
+    }
   }
+});
+
+// 非モーダルでは Esc で閉じないため、明示的に閉じる
+window.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && epochDialog.open) epochDialog.close();
 });
 
 playBtn.addEventListener('click', () => {
@@ -1316,6 +1340,11 @@ function renderGuideUI() {
 function startGuide(storyId, triggerEl) {
   if (!storiesValid || !startStoryId) return;
   dismissIntro();
+  // エポック表示中にガイドを始めたら、エポックのバッチは畳む（物語を重ねない）
+  if (epochDialog.open) {
+    epochQueue.length = 0;
+    epochDialog.close();
+  }
 
   if (!guideState.active) {
     // 復元移動中に再開された場合は、復元を即座に完了させてから保存する
