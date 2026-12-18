@@ -154,11 +154,10 @@ viewModeBtn.type = 'button';
 viewModeBtn.id = 'viewModeBtn';
 settingsBtn.before(viewModeBtn);
 let viewMode = createViewMode();
-// 圧縮中・2D表示中は物理を止める（潰れた座標で力を計算すると反発が暴れるため）。
-// 座標は復帰時にそのまま戻るので、止めている間のレイアウトは壊れない
-function viewModeHold() {
-  return viewMode.anim !== null || viewMode.mode === '2d';
-}
+// 2D表示中は各ノードの z を「本来の z × 圧縮率」に固定する（id → 本来の z）。
+// 物理は平面内だけを解く: 潰れた座標で3次元の力を計算すると、近接ノードの
+// 反発が z 方向へ逃げてレイアウトが膨らむため、z は毎フレーム固定し直す
+let viewBaseZ = null;
 function renderViewModeBtn() {
   const key = viewMode.mode === '2d' ? 'to3d' : 'to2d';
   viewModeBtn.textContent = tOr(lang, key, VIEW_MODE_STRINGS[lang][key]);
@@ -167,6 +166,11 @@ function renderViewModeBtn() {
 viewModeBtn.addEventListener('click', () => {
   dismissIntro();
   clearHistHighlight();
+  if (viewMode.mode !== '2d') {
+    // 2Dへ入る: 現在の z を「本来の z」として控える（遷移中なら現在値で割って戻す）
+    const s = viewMode.zScale;
+    viewBaseZ = new Map([...pos].map(([id, p]) => [id, p.z / s]));
+  }
   viewMode = toggleViewMode(viewMode);
   renderViewModeBtn();
   if (viewMode.mode === '2d') {
@@ -2601,7 +2605,7 @@ if (engineDebug) {
       };
     },
     viewMode() {
-      return { mode: viewMode.mode, zScale: viewMode.zScale, animating: !!viewMode.anim };
+      return { mode: viewMode.mode, zScale: viewMode.zScale, animating: !!viewMode.anim, pinned: !!viewBaseZ };
     },
     yearHist() {
       const rect = histEl.getBoundingClientRect();
@@ -2938,7 +2942,7 @@ frame = (rawDt, takeInvalidation) => {
   }
 
   // 1. 物理更新と収束判定
-  if (!physicsFrozen && dt > 0 && !viewModeHold()) {
+  if (!physicsFrozen && dt > 0) {
     const sub = 2, sdt = dt / sub;
     const m1 = stepPhysics(sdt, coolingHeat(sinceWake + sdt));
     const m2 = stepPhysics(sdt, coolingHeat(sinceWake + dt));
@@ -2952,27 +2956,28 @@ frame = (rawDt, takeInvalidation) => {
     if (res.freeze) freezePhysics();
   }
   // 座標が変わったノードと辺だけを同期（凍結したフレームの最後の移動分もここで反映）
-  if (syncPositions()) { dirty = true; perf.count('dirty.sync'); }
-
-  // 1b. 2D/3D 切替の z 圧縮遷移（座標へ比を掛け、通常の同期で画面へ反映する）
+  // 1b. 2D/3D 切替: 遷移を進め、2D中は z を「本来の z × 圧縮率」へ固定する。
+  // 物理より後・位置同期より前に置くことで、平面内の動き（出現・収束）は通常どおり働く
   if (viewMode.anim) {
-    const step = stepViewMode(viewMode, realDt, reducedMotion);
-    viewMode = step.state;
-    if (step.factor !== 1) {
-      for (const [id, p] of pos) {
-        p.z *= step.factor;
-        vel.get(id).z *= step.factor;
-        movedIds.add(id);
-      }
-      syncPositions();
-      if (guideState.active && guideLine.visible) {
-        const cur = getActiveStoryAndStep();
-        if (cur) updateGuideLineVerts(cur.idA, cur.idB);
-      }
-      dirty = true;
-      perf.count('dirty.viewMode');
-    }
+    viewMode = stepViewMode(viewMode, realDt, reducedMotion).state;
+    dirty = true;
+    perf.count('dirty.viewMode');
   }
+  if (viewBaseZ) {
+    const zs = viewMode.zScale;
+    for (const [id, p] of pos) {
+      const nz = viewBaseZ.get(id) * zs;
+      if (p.z !== nz) { p.z = nz; movedIds.add(id); }
+      vel.get(id).z = 0;
+    }
+    if (guideState.active && guideLine.visible) {
+      const cur = getActiveStoryAndStep();
+      if (cur) updateGuideLineVerts(cur.idA, cur.idB);
+    }
+    // 3Dへ戻り切ったら固定を解除する（この時点の z は本来の z と一致する）
+    if (!viewMode.anim && viewMode.mode === '3d') viewBaseZ = null;
+  }
+  if (syncPositions()) { dirty = true; perf.count('dirty.sync'); }
 
   // 2. 起動導入タイマー（通常モード）
   if (introAnimating()) {
