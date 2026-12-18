@@ -101,12 +101,6 @@ const aboutDialog = document.getElementById('aboutDialog');
 const epochOffChk = document.getElementById('epochOffChk');
 const epochDialog = document.getElementById('epochDialog');
 const epochBody = epochDialog.querySelector('.epoch-body');
-// エポック表示中は地図（#stage）だけを触れなくする盾。ヘッダーや詳細などの UI は生かす
-const epochShield = document.createElement('div');
-epochShield.id = 'epochShield';
-epochShield.setAttribute('aria-hidden', 'true');
-stage.appendChild(epochShield);
-epochShield.addEventListener('click', () => { if (epochDialog.open) epochDialog.close(); });
 const epochCountEl = document.getElementById('epochCount');
 const epochYearEl = document.getElementById('epochYear');
 const epochTitleEl = document.getElementById('epochTitle');
@@ -891,9 +885,9 @@ function showNextEpoch(prevReason = null) {
   epochCountEl.hidden = !counter;
   epochActionBtn.textContent = actionLabel;
   if (!epochDialog.open) {
-    // モーダルにせず、地図だけを盾で塞ぐ（他の UI は操作できるままにする）
+    // モーダルにしない。地図も含め全て操作できるままにし、閉じるのは
+    // ダイアログのボタン・外側クリック（closedby="any"）・Esc に任せる
     epochDialog.show();
-    document.body.classList.add('epoch-open');
     // おおもとの再生は年送りが既に止まる。カメラの自動回転も表示中だけ止める
     if (epochAutoRotateHold === null) epochAutoRotateHold = controls.autoRotate;
     controls.autoRotate = false;
@@ -919,7 +913,6 @@ epochDialog.addEventListener('close', () => {
     showNextEpoch(reason);
   } else {
     epochBatchTotal = 0;
-    document.body.classList.remove('epoch-open');
     if (epochAutoRotateHold !== null) {
       controls.autoRotate = autoRotateAllowed(epochAutoRotateHold);
       epochAutoRotateHold = null;
