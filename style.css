@@ -120,6 +120,20 @@ header h1 {
 #controls .controls-main { flex-wrap: nowrap; }
 .controls-extra { display: flex; flex-direction: column; gap: 8px; }
 #timeSlider { flex: 1; min-width: 200px; accent-color: var(--accent); height: 22px; cursor: pointer; }
+#viewModeBtn {
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  color: #e8eaf2;
+  background: rgba(var(--field-rgb), .75);
+  border: 1px solid rgba(var(--line-rgb), .35);
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 #playBtn {
   min-height: 44px;
   min-width: 44px;
