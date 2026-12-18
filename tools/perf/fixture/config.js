@@ -194,3 +194,6 @@ export const CONF_LABELS = {
 
 // 背景の質感（Issue #12）。絵柄・不透明度・タイル寸法は地図側のこの定義で決める。
 export const BACKGROUND_TEXTURE = { src: 'bg_texture.png', opacity: 0.05, tile: 256 };
+
+// 地図側 UI CSS（Issue #49）。engine/style.css の後に読まれ、CSS 変数の再定義などで UI の見た目を変える。
+export const UI_CSS = 'ui.css';

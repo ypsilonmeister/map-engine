@@ -22,6 +22,7 @@
 - year_hist.js: 年代ヒストグラムのビン分け・表示条件（純関数）
 - sheet_offset.js: スマホの詳細ボトムシートの段階と、選択球をシートの上に保つ表示オフセット（純関数）
 - background_texture.js: 背景の静止した質感の設定検証・容量上限・画像の読み込み検査（URL 構築の失敗も reject）
+- ui_css.js: 地図側 UI CSS（UI_CSS）の設定検証と、style.css の後に1回読み込む処理
 - theme.js / style.css: UI の基調色。label_opacity.js: ラベルの不透明度
 
 ## 使っているリポジトリ
@@ -74,6 +75,20 @@ export const BACKGROUND_TEXTURE = { src: 'bg_texture.png', opacity: 0.05, tile: 
 - キャンバスの奥の DOM 層（CSS の繰り返し背景）に1枚置きます。WebGL では描かないので、フレームごとの全画面描画は増えません。質感のある地図ではキャンバスが透明になり、背景色は `#stage` が持ちます。時間変化はありません。
 - 地図の URL に `?bgTexture=off` を付けると無効にできます（計測用）。`?engineDebug` では `window.__mapEngineDebug.bgTexture()` で読み込み状態・寸法・GPU 容量を確認できます。
 - `tools/perf/bg_texture.mjs` が、OFF/ON のフレーム時間 p95 の比・ラベルのコントラスト比・容量を測ります（合成地図 `tools/perf/fixture`、画像は `gen_bg_texture.py`）。
+
+## 地図ごとの UI スタイル上書き
+
+ボタンの色・パネル・枠・文字色など UI（DOM/CSS 側）の見た目は、地図側の CSS ファイル1枚で上書きできます。`config.js` に次を置くと有効になり、置かない地図は従来の見た目のままです。
+
+```js
+export const UI_CSS = 'ui.css';
+```
+
+- `UI_CSS` はページからの相対 URL の文字列。文字列でない・空は警告を出して無視します。ファイルが読めなくても警告だけで地図は動きます。
+- エンジンは `<link rel="stylesheet">` を `<head>` の末尾（`engine/style.css` の後）に1つ足すだけです。同じ詳細度なら地図側が勝ちます。起動時に1回だけで、毎フレームの処理はありません。
+- `style.css` の CSS 変数（`--accent` など）を `:root { ... }` で再定義すると、ボタンの色などがまとめて変わります。変数の名前と意味は変えません。
+- `palette.json` に `theme` がある地図では、基調色の変数がエンジンによって `<html>` の style 属性に書かれるため、地図側 CSS の `:root` 再定義では上書きできません（色は `theme` で決めてください）。それ以外の変数・ルールは上書きできます。
+- 地図の URL に `?uiCss=off` を付けると無効にできます（見比べ用）。
 
 ## エポックの自動送り
 
