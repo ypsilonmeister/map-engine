@@ -59,3 +59,12 @@ export function isCenterOffscreen(center, cam, viewport) {
 export function shouldRefitEpoch({ cardOpen, hasPulse, touched, reduced, guideActive, animating, offscreen }) {
   return !!(cardOpen && hasPulse && !touched && !reduced && !guideActive && !animating && offscreen);
 }
+
+/**
+ * エポックのカードを閉じたときに、進行中のカメラ移動を止めるか。
+ * エポック由来の移動（到着・寄せ直し）だけを止める。他の移動（ガイド・全景など）は触らない。
+ * 次のカードがある場合は新しい移動が上書きするが、最後のカードでは止めるものが無いと滑り続ける。
+ */
+export function shouldCancelAnimOnEpochClose(animType) {
+  return animType === 'epoch';
+}

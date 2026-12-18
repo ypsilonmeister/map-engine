@@ -26,7 +26,7 @@ import {
   epochCardView,
 } from './epoch.js';
 import * as EpochAuto from './epoch_auto.js';
-import { epochCameraGoal, shouldMoveCamera, isCenterOffscreen, shouldRefitEpoch } from './epoch_camera.js';
+import { epochCameraGoal, shouldMoveCamera, isCenterOffscreen, shouldRefitEpoch, shouldCancelAnimOnEpochClose } from './epoch_camera.js';
 import {
   reducePulse, advancePulse, pulseGain, pulseNeedsFrame, nodeOverride, edgeOverride,
 } from './epoch_pulse.js';
@@ -954,6 +954,8 @@ function showNextEpoch(prevReason = null) {
 
 epochDialog.addEventListener('close', () => {
   stopEpochCardLoop();
+  // エポック由来の移動が進行中なら止める（最後のカードでは上書きする次の移動が無いため）
+  if (camAnim && shouldCancelAnimOnEpochClose(camAnim.type)) camAnim = null;
   const reason = epochDialog.returnValue === 'auto' ? 'auto' : 'manual';
   epochDialog.returnValue = '';
   epochEvents.emit({ type: 'leave', nodeId: epochCardNodeId, reason });

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as Guide from '../guide.js';
-import { epochCameraGoal, shouldMoveCamera, isCenterOffscreen, shouldRefitEpoch, EPOCH_CAMERA } from '../epoch_camera.js';
+import { epochCameraGoal, shouldMoveCamera, isCenterOffscreen, shouldRefitEpoch, shouldCancelAnimOnEpochClose, EPOCH_CAMERA } from '../epoch_camera.js';
 
 const vp = { width: 1280, height: 720, fovY: 55 };
 const tall = { width: 360, height: 800, fovY: 55 };
@@ -104,4 +104,14 @@ test('再生経路の回帰: 到着で収める→物理で主役が流れる→
   camera = camOf(refit);
   assert.equal(isCenterOffscreen(drifted, camera, tall), false);
   assert.equal(decide(drifted), false); // 収まったので止まる（連続追随しない）
+});
+
+test('カードを閉じたらエポック由来の移動だけが止まる（寄せ直し途中で閉じても滑らない）', () => {
+  assert.equal(shouldCancelAnimOnEpochClose('epoch'), true);
+  // 他の由来の移動は、カードを閉じても触らない
+  assert.equal(shouldCancelAnimOnEpochClose('focus'), false);
+  assert.equal(shouldCancelAnimOnEpochClose('overview'), false);
+  assert.equal(shouldCancelAnimOnEpochClose('restore'), false);
+  assert.equal(shouldCancelAnimOnEpochClose('hist'), false);
+  assert.equal(shouldCancelAnimOnEpochClose(null), false);
 });
