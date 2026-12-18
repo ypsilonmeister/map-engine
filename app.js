@@ -30,6 +30,7 @@ import { epochCameraGoal, shouldMoveCamera, isCenterOffscreen, shouldRefitEpoch,
 import {
   reducePulse, advancePulse, pulseGain, pulseNeedsFrame, nodeOverride, edgeOverride,
 } from './epoch_pulse.js';
+import { focusEnabled, focusKeepSet, stepFocusLevel, focusNeedsFrame, focusFactor } from './focus_dim.js';
 import {
   BLOOM, bloomSchedule, initBloom, reduceBloom, leftWaiting, bloomAlpha, bloomNeedsFrame, bloomStorageKey,
 } from './bloom.js';
@@ -614,6 +615,14 @@ const playIconEl = playBtn.querySelector('.play-icon');
 const playTextEl = playBtn.querySelector('.play-text');
 let playing = false;
 let selectedId = null;
+// フォーカス減光（#18）。未選択のときは focusKeep === null / focusLevel === 0 で、毎フレームの処理を持たない。
+// 系譜の道（#10）の表示中は系譜が優先されるので、#10 の実装時はここだけ書き換える
+function lineageActive() { return false; }
+function focusIsEnabled() {
+  return focusEnabled({ selectedId, guideActive: guideState.active, lineageActive: lineageActive() });
+}
+let focusKeep = null;  // 近傍に残すノード id の Set（無効なら null）
+let focusLevel = 0;    // 減光の度合い 0..1
 let histBinIds = null; // 年代ヒストグラムで強調中のノード id（Set）
 let frameNo = 0;       // 描画フレームの通し番号
 let simStarted = false;
@@ -689,11 +698,13 @@ function applyTime({ suppressSpawn = false } = {}) {
     const hit = !q || nodeText(lang, n).name.toLowerCase().includes(q) || n.id.toLowerCase().includes(q);
     o.searchHit = q !== '' && hit;
     let dim = hit ? 1 : 0.18;
-    if (nbrs) dim = nbrs.has(n.id) ? 1 : 0.1;
+    // 選択中の近傍外の減光は focus_dim.js の係数が担う（ここで掛けると二重になる）
+    if (nbrs) dim = 1;
     else if (histBinIds) dim = histBinIds.has(n.id) ? 1 : 0.18;
     o.dim = dim;
   }
   for (const n of data.nodes) nodeObjs.get(n.id).neighbor = Boolean(nbrs?.has(n.id));
+  focusKeep = focusKeepSet(selectedId, data.edges, focusIsEnabled());
   for (const rec of edgeObjs) {
     const e = rec.edge;
     rec.timeVisible = edgeVisible(e);
@@ -2964,7 +2975,7 @@ function flowActiveEdges() {
   return flowEdges(edgeObjs, {
     selectedId, degree, reduced: reducedMotion, guideActive: guideState.active,
     epochActive: epochPulse !== null,
-    lineageActive: false, // 系譜の道（#10）の表示中はここを true にする
+    lineageActive: lineageActive(),
   });
 }
 // 次の描画の内容を決める。流す辺が無ければ隠す
@@ -2992,6 +3003,7 @@ function keepAnimating() {
     introAnimating: introAnimating(),
     guideClockRunning: guideClockRunning(),
     epochPulsing: pulseNeedsFrame(epochPulse, reducedMotion),
+    focusFading: focusNeedsFrame(focusLevel, focusKeep !== null),
     edgeFlowing: flowNeedsFrame(flowActiveEdges().length > 0, reducedMotion),
     bloomAnimating: bloomNeedsFrame(bloomState),
   });
@@ -3196,6 +3208,13 @@ frame = (rawDt, takeInvalidation) => {
   if (takeInvalidation()) { dirty = true; perf.count('dirty.invalidate'); }
   if (appearPending) { dirty = true; perf.count('dirty.appear'); }
   epochPulse = advancePulse(epochPulse, realDt);
+  if (selectedId !== null || focusLevel !== 0) {
+    const enabled = focusIsEnabled();
+    if (!enabled) focusKeep = null;
+    const prevLevel = focusLevel;
+    focusLevel = stepFocusLevel(focusLevel, realDt, { enabled, reduced: reducedMotion });
+    if (focusLevel !== prevLevel || focusNeedsFrame(focusLevel, enabled)) { dirty = true; perf.count('dirty.focusDim'); }
+  }
   if (pulseNeedsFrame(epochPulse, reducedMotion)) { dirty = true; perf.count('dirty.epochPulse'); }
   // 開花は配置の確定と、凍結時の fit アニメ終了の両方を待って始める
   if (bloomState.phase === 'waiting' && frozenOnce && camAnim?.type !== 'settle') {
@@ -3394,16 +3413,18 @@ frame = (rawDt, takeInvalidation) => {
         const hovered = !ov && id === hoveredId;
         const searchHit = !ov && o.searchHit;
         const dim = ov ? ov.dim : o.dim;
+        // フォーカス減光は係数として掛ける。エポックの減光・脈動・ラベルの次数や強調とは積で合成する
+        const focus = focusFactor(focusKeep, id, focusLevel);
         const boost = ov ? ov.boost : selected ? SELECTED_BOOST : (isIntroHighlight ? 1 + 0.25 * introPulse : 1);
         const scaleCurve = reducedMotion ? 1 : easeOutBack(Math.min(o.appear, 1));
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve * boost, 0.0001));
-        o.mesh.material.opacity = o.appear * dim * bloom;
+        o.mesh.material.opacity = o.appear * dim * bloom * focus;
         o.mesh.material.emissiveIntensity = ov ? 0.22 * ov.gain : selected
           ? 0.75
           : (isIntroHighlight ? 0.22 + 0.58 * introPulse : 0.22);
         if (o.glow) {
           o.glow.material.opacity = (isIntroHighlight ? 0.5 + 0.35 * introPulse : 0.5)
-            * o.appear * dim * glowQuality * (ov?.gain ?? 1) * bloom;
+            * o.appear * dim * glowQuality * (ov?.gain ?? 1) * bloom * focus;
         }
         const baseEmph = ov ? ov.emphasis : labelEmphasis({ hovered, selected, searchHit, spawnLeft: o.spawnLeft });
         const emph = isIntroHighlight ? Math.max(baseEmph, introPulse) : baseEmph;
@@ -3418,7 +3439,7 @@ frame = (rawDt, takeInvalidation) => {
             // エポック表示中の減光（0.35）はノードと辺だけに掛け、ラベルには掛けない。
             // ガイドのフォーカス表示がラベルを減光しないのと同じ規則（文字は読めるままにする）
             dim: ov ? 1 : dim, appear: o.appear, emphasis: emph,
-          }) * bloom,
+          }) * bloom * focus,
           tier,
         };
         o.label.material.depthTest = !(hovered || selected || searchHit || (isIntroHighlight && introPulse > 0.3));
