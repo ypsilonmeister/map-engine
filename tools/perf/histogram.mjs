@@ -445,7 +445,11 @@ async function perf(vp) {
   const name = vp.join('x');
   const res = { off: [], on: [] };
   for (let run = 0; run < 3; run++) {
-    for (const mode of ['off', 'on']) res[mode].push(await measure(vp, mode === 'on'));
+    for (const mode of ['off', 'on']) {
+      const r = await measure(vp, mode === 'on');
+      console.error(name, mode, run, JSON.stringify(r)); // 1回が長いので途中経過を出す
+      res[mode].push(r);
+    }
   }
   const median = a => [...a].sort((x, y) => x - y)[a.length >> 1];
   const off = median(res.off.map(r => r.p95)), on = median(res.on.map(r => r.p95));
