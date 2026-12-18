@@ -26,6 +26,7 @@ import {
   epochCardView,
 } from './epoch.js';
 import * as EpochAuto from './epoch_auto.js';
+import { epochCameraGoal, shouldMoveCamera } from './epoch_camera.js';
 import {
   reducePulse, advancePulse, pulseGain, pulseNeedsFrame, nodeOverride, edgeOverride,
 } from './epoch_pulse.js';
@@ -946,6 +947,7 @@ function showNextEpoch(prevReason = null) {
     total: epochBatchTotal,
     mode: epochCard.mode,
   });
+  focusEpochCamera();
 }
 
 epochDialog.addEventListener('close', () => {
@@ -1044,7 +1046,7 @@ let guideState = Guide.createGuideState({ reduced: reducedMotion });
 let savedBeforeGuide = null; // { camPos, target, autoRotate }
 let guideReturnFocusEl = null;
 let lastRestore = null; // 直近の復元の補正（計測用）
-let camAnim = null; // { type: 'focus'|'overview'|'restore'|'hist', elapsed, duration, startPos, startTarget, endPos, endTarget, startOffset, endOffset, restoreAutoRotate }
+let camAnim = null; // { type: 'focus'|'overview'|'restore'|'hist'|'epoch', elapsed, duration, startPos, startTarget, endPos, endTarget, startOffset, endOffset, restoreAutoRotate }
 let curViewOffset = { x: 0, y: 0 };
 // 詳細ボトムシート（720px 以下）。ガイド外では view offset の y をここが持つ
 const sheetOffset = { current: 0, target: 0 };
@@ -1244,6 +1246,31 @@ function focusCurrentStep({ instant = false } = {}) {
   guideTrackFocus = true;
   cameraMode = Guide.nextCameraMode(cameraMode, 'guide-focus').mode;
   moveCameraTo(goal, { type: 'focus', instant });
+}
+
+// エポック到着時に、主役と関係ノード（epochPulse.related）が収まる位置へ寄せる。
+// ガイドと同じ camAnim で動かすので、手動操作（controls の start・ノードのドラッグ）で
+// camAnim が捨てられた時点で止まり、再開しない。到着後は何もしない
+function focusEpochCamera() {
+  if (!shouldMoveCamera({
+    reduced: reducedMotion, guideActive: guideState.active, relatedSize: epochPulse?.related.size ?? 0,
+  })) return;
+  const to2d = viewMode.mode === '2d';
+  const goal = epochCameraGoal({
+    points: fitPoints(epochPulse.related),
+    viewport: fitViewport(),
+    current: currentView(),
+    is2d: to2d,
+    zRatio: targetZScale(viewMode.mode) / viewMode.zScale,
+  });
+  if (!goal) return;
+  // 全景追従（fit の再検査）に引き戻されないよう、手動相当の視点にする
+  cameraMode = Guide.nextCameraMode(cameraMode, 'select-move').mode;
+  moveCameraTo({
+    position: toVec(goal.position),
+    target: toVec(goal.target),
+    viewOffset: { x: curViewOffset.x, y: curViewOffset.y },
+  }, { type: 'epoch' });
 }
 
 // ---- 年代ヒストグラム（#8） ----
