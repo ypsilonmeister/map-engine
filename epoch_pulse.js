@@ -62,7 +62,9 @@ export function nodeOverride(state, id, { reduced, major }) {
     dim: related ? 1 : EPOCH_PULSE.dimOthers,
     tier: related ? TIER.priority : (major ? TIER.major : TIER.normal),
     boost: 1,
-    emphasis: 0,
+    // エポックのノード自身のラベルは強調して全文の明るさにする（ガイドのフォーカス表示と同じ規則）。
+    // 次数が低く遠いノードだと、距離と次数の基礎値のままでは主役の名前だけが薄くなるため
+    emphasis: id === state.nodeId ? 1 : 0,
   };
 }
 
