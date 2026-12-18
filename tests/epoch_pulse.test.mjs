@@ -110,6 +110,12 @@ test('選択の強調・減光はエポック表示中は使わない', () => {
   assert.equal(edgeOverride(state, 'C', 'A').dim, 1);
 });
 
+test('エポックのノード自身のラベルだけは強調する（主役の名前が薄くならないように）', () => {
+  const state = arrive('A');
+  assert.equal(nodeOverride(state, 'A', opts).emphasis, 1);
+  assert.equal(nodeOverride(state, 'B', opts).emphasis, 0);
+});
+
 test('検索の強調・減光もエポック表示中は使わない（強制層に入らない）', () => {
   const state = arrive('A');
   const miss = nodeOverride(state, 'B', opts); // 検索に一致しない関係ノード
