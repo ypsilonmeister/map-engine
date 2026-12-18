@@ -1,7 +1,7 @@
 // 背景質感の計測（Issue #12）。usage: [PLAYWRIGHT=<playwright の index.mjs>] node tools/perf/bg_texture.mjs [p95|contrast|memory|all]
 // tools/perf/fixture（質感 ON の合成地図）と作業ツリーのエンジンを一時ディレクトリに組んで配信する。OFF は ?bgTexture=off。
 //   p95      : 同じ固定入力（種固定の乱数・一定速度回転・?quality=off）で OFF/ON を交互に流し、フレーム時間 p95 の比を出す
-//   contrast : 同じ静止状態の OFF/ON スクリーンショットの画素から、ラベルごとの文字と背景のコントラスト比を比べる
+//   contrast : 同じ静止状態の OFF/ON スクリーンショットの画素から、ラベルごとの文字と背景のコントラスト比を比べる（pixelMinRatio＝同一画素ごとの背景コントラスト低下率の最小値は報告のみで判定には使わない）
 //   memory   : テクスチャの実ファイルサイズ・寸法・GPU 容量とテクスチャ数の増分
 // 環境変数: RUNS（既定5）、SETTLE・MEASURE（秒）、VIEWPORTS（例 360x800@2,1280x720@1）、CHROME、SOFTWARE=0（実機 GPU）
 import fs from 'node:fs';
@@ -155,16 +155,18 @@ function contrastOf(off, on, labels, scale) {
       if (l > lt) lt = l;
     }
     if (lt <= 0) continue;
-    let bgOff = 0, bgOn = 0, n = 0;
+    let bgOff = 0, bgOn = 0, n = 0, pixMin = Infinity;
     for (const [i, l] of px) {
       if (l >= lt / 2) continue;
       n++;
+      const lo = lum(on.data[i], on.data[i + 1], on.data[i + 2]);
       bgOff = Math.max(bgOff, l);
-      bgOn = Math.max(bgOn, lum(on.data[i], on.data[i + 1], on.data[i + 2]));
+      bgOn = Math.max(bgOn, lo);
+      pixMin = Math.min(pixMin, (l + 0.05) / (lo + 0.05)); // 同一画素の背景コントラストの ON/OFF 比
     }
     if (!n) continue;
     const crOff = (lt + 0.05) / (bgOff + 0.05), crOn = (lt + 0.05) / (bgOn + 0.05);
-    out.push({ id, crOff, crOn, ratio: crOn / crOff });
+    out.push({ id, crOff, crOn, ratio: crOn / crOff, pixMin });
   }
   return out;
 }
@@ -176,6 +178,7 @@ if (section === 'contrast' || section === 'all') {
     const on = await shot(w, h, dpr, true);
     const rows = contrastOf(off.img, on.img, off.labels, off.img.w / off.box.width);
     const worst = rows.reduce((m, r) => (r.ratio < m.ratio ? r : m), rows[0] ?? { id: null, ratio: NaN });
+    const pixelMinRatio = Math.min(...rows.map(r => r.pixMin));
     const minOff = Math.min(...rows.map(r => r.crOff)), minOn = Math.min(...rows.map(r => r.crOn));
     let diff = 0;
     for (let i = 0; i < off.img.data.length; i += 4) {
@@ -184,7 +187,7 @@ if (section === 'contrast' || section === 'all') {
     report(rows.length > 0 && worst.ratio >= 0.95 && minOn / minOff >= 0.95 && !off.errors.length && !on.errors.length,
       `${name} コントラスト比 ON/OFF >= 0.95`, {
         labels: rows.length, worstLabel: worst.id, worstRatio: +worst.ratio.toFixed(4),
-        minCrOff: +minOff.toFixed(3), minCrOn: +minOn.toFixed(3), minRatio: +(minOn / minOff).toFixed(4),
+        minCrOff: +minOff.toFixed(3), minCrOn: +minOn.toFixed(3), minRatio: +(minOn / minOff).toFixed(4), pixelMinRatio: +pixelMinRatio.toFixed(4),
         changedPixelRatio: +(diff / (off.img.data.length / 4)).toFixed(3), errors: [...off.errors, ...on.errors],
       });
   }
@@ -199,7 +202,7 @@ if (section === 'memory' || section === 'all') {
   const off = await o2.page.evaluate(() => window.__mapEngineDebug.stats().textures);
   await o2.ctx.close();
   const bytes = fs.statSync(file).size;
-  report(bytes <= 512 * 1024 && on.bg.gpuBytes <= 4 * 1024 * 1024 && on.textures - off === 1 && !errors.length,
+  report(bytes <= 512 * 1024 && on.bg.gpuBytes <= 4 * 1024 * 1024 && on.textures - off === 0 && !errors.length,
     'テクスチャ容量', { fileBytes: bytes, width: on.bg.width, height: on.bg.height, gpuBytes: on.bg.gpuBytes, texturesOff: off, texturesOn: on.textures, opacity: on.bg.opacity });
 }
 

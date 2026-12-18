@@ -21,7 +21,7 @@
 - era_shade.js: 年代の明度勾配（純関数）
 - year_hist.js: 年代ヒストグラムのビン分け・表示条件（純関数）
 - sheet_offset.js: スマホの詳細ボトムシートの段階と、選択球をシートの上に保つ表示オフセット（純関数）
-- background_texture.js: 背景の静止した質感の設定検証・容量上限・描画シェーダ（純関数）
+- background_texture.js: 背景の静止した質感の設定検証・容量上限・画像の読み込み検査（URL 構築の失敗も reject）
 - theme.js / style.css: UI の基調色。label_opacity.js: ラベルの不透明度
 
 ## 使っているリポジトリ
@@ -71,7 +71,7 @@ export const BACKGROUND_TEXTURE = { src: 'bg_texture.png', opacity: 0.05, tile: 
 - `src` はページからの相対 URL の PNG（透過可）。1枚・512KB 以下・GPU 容量（幅×高さ×4バイト）4MB 以下。超えると警告を出して質感なしで動きます。
 - `opacity` は 0 より大きく 0.06 以下（超えた値は 0.06 に丸めます）。
 - `tile`（任意、既定 256）は画像1枚の画面上の一辺（CSS px、64〜1024）。画面の大きさが変わっても見かけの大きさは同じです。
-- 画面全体の板を最背面（ノード・辺・ラベルより奥）に描きます。時間変化はなく、読み込み完了時に1回だけ再描画します。
+- キャンバスの奥の DOM 層（CSS の繰り返し背景）に1枚置きます。WebGL では描かないので、フレームごとの全画面描画は増えません。質感のある地図ではキャンバスが透明になり、背景色は `#stage` が持ちます。時間変化はありません。
 - 地図の URL に `?bgTexture=off` を付けると無効にできます（計測用）。`?engineDebug` では `window.__mapEngineDebug.bgTexture()` で読み込み状態・寸法・GPU 容量を確認できます。
 - `tools/perf/bg_texture.mjs` が、OFF/ON のフレーム時間 p95 の比・ラベルのコントラスト比・容量を測ります（合成地図 `tools/perf/fixture`、画像は `gen_bg_texture.py`）。
 

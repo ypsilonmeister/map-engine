@@ -51,19 +51,22 @@ export function bgTextureEnabled(search) {
   return new URLSearchParams(search).get('bgTexture') !== 'off';
 }
 
-export const BG_VERT = `
-varying vec2 vUv;
-uniform vec2 uRepeat;
-void main() {
-  vUv = vec2(position.x * 0.5 + 0.5, 0.5 - position.y * 0.5) * uRepeat;
-  gl_Position = vec4(position.xy, 1.0, 1.0);
-}`;
-
-export const BG_FRAG = `
-uniform sampler2D uMap;
-uniform float uOpacity;
-varying vec2 vUv;
-void main() {
-  vec4 t = texture2D(uMap, vUv);
-  gl_FragColor = vec4(t.rgb, t.a * uOpacity);
-}`;
+// 画像を読み込み、容量を検査して { blob, width, height } を返す。URL の構築も含めて失敗は全て reject になる
+// （async 関数内で行うため、不正な src で同期例外が漏れない）。deps は注入用（テスト）。
+export async function loadTextureImage(cfg, deps = {}) {
+  const doFetch = deps.fetch ?? globalThis.fetch;
+  const base = deps.base ?? globalThis.document?.baseURI;
+  const decode = deps.decode ?? (async blob => {
+    const bmp = await createImageBitmap(blob);
+    const size = { width: bmp.width, height: bmp.height };
+    bmp.close();
+    return size;
+  });
+  const res = await doFetch(new URL(cfg.src, base));
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blob = await res.blob();
+  const { width, height } = await decode(blob);
+  const bad = textureRejectReason({ fileBytes: blob.size, width, height });
+  if (bad) throw new Error(bad);
+  return { blob, width, height };
+}
