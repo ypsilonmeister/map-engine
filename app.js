@@ -37,6 +37,7 @@ import { eraNodeColors } from './era_shade.js';
 import {
   resolveBackgroundTexture, loadTextureImage, gpuBytes, bgTextureEnabled,
 } from './background_texture.js';
+import { resolveUiCss, uiCssEnabled, attachUiCss } from './ui_css.js';
 import { createViewMode, toggleViewMode, stepViewMode, targetZScale, VIEW_MODE_STRINGS } from './view_mode.js';
 import {
   HIST, HIST_STRINGS, histBinCount, yearHistogram, binAtX, centroid, histVisible, easeOutCubic,
@@ -371,6 +372,16 @@ function setupBackgroundTexture() {
 }
 setupBackgroundTexture();
 // ---- 背景の質感ここまで ----
+
+// ---- 地図側 UI CSS（Issue #49。ファイル名は地図側 config.js の UI_CSS。宣言が無ければ何もしない） ----
+// engine/style.css の後ろに <link> を1つ足すだけ（起動時1回・フレーム処理なし）。
+{
+  const { value, reason } = uiCssEnabled(location.search)
+    ? resolveUiCss(CONFIG.UI_CSS) : { value: null, reason: null };
+  if (reason) console.warn('Invalid UI_CSS:', reason);
+  if (value) attachUiCss(value);
+}
+// ---- 地図側 UI CSS ここまで ----
 
 // 文字寸法はテクスチャと別に持つ（衝突判定・タグ配置・カメラの fit はテクスチャ無しで行う）
 const LABEL_FONT = '28px sans-serif';
