@@ -2118,7 +2118,7 @@ function renderDetail(n) {
     ${nt.epoch ? `<p class="epoch">📖 ${escHtml(nt.epoch)}</p>` : ''}
     ${nt.nobel ? `<p class="nobel">🏅 ${escHtml(nt.nobel)}</p>` : ''}
     <p>${escHtml(t(lang, 'detailFieldLine', nt.field, groupDisplayName(lang, n.group)))}<br>
-    ${escHtml(t(lang, 'detailYearLine', yearLabel, conf))}<br>${escHtml(t(lang, 'detailSourceLine', nt.source, n.id))}</p>
+    ${escHtml(t(lang, 'detailYearLine', yearLabel, conf))}<br>${nt.source ? escHtml(t(lang, 'detailSourceLine', nt.source, n.id)) : `ID: ${escHtml(n.id)}`}</p>
     <p>${escHtml(t(lang, 'detailRelHeading', Boolean(rel)))}</p><ul>${rel}</ul>
     <div id="wikiSection" class="wiki"></div>`;
   detail.classList.add('open');

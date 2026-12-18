@@ -69,5 +69,35 @@ class ReadmeStatsTest(unittest.TestCase):
         text, _ = self.build_with_readme(original)
         self.assertEqual(text, original)
 
+class PublishSourceTest(unittest.TestCase):
+    def build_nodes(self, node_csv):
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("nodes_merged.csv", node_csv), ("edges_merged.csv", HEADER_E)):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            r = subprocess.run([sys.executable, SCRIPT], cwd=d, capture_output=True, text=True)
+            out = None
+            if r.returncode == 0:
+                with open(os.path.join(d, "data.json"), encoding="utf-8") as f:
+                    out = json.load(f)
+            return r, out
+
+    def test_w_only_source_is_not_published(self):
+        r, out = self.build_nodes(HEADER_N)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(out["nodes"][0]["source"])
+
+    def test_non_w_fragment_survives(self):
+        csv_text = "id,名前,分野,一言,発見年,年確度,出所W番号\nA,a,x,d,1,確定,W-1;2026-12-17補遺\n"
+        r, out = self.build_nodes(csv_text)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out["nodes"][0]["source"], "2026-12-17補遺")
+
+    def test_w_number_in_prose_fails_the_build(self):
+        csv_text = "id,名前,分野,一言,発見年,年確度,出所W番号\nA,a,x,説明（W-123を統合）,1,確定,W-1\n"
+        r, _ = self.build_nodes(csv_text)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("W 番号", r.stderr)
+
 if __name__ == "__main__":
     unittest.main()
