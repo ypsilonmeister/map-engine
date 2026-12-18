@@ -646,11 +646,16 @@ dialog#epochDialog[open] {
   flex-direction: column;
   gap: 10px;
 }
-dialog#epochDialog::backdrop {
-  background: rgba(var(--shade-rgb), .28);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+/* エポック表示中は地図だけを塞ぐ盾（#stage 内。他の UI は触れる） */
+#epochShield {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: none;
+  background: rgba(var(--shade-rgb), .18);
+  cursor: pointer;
 }
+body.epoch-open #epochShield { display: block; }
 dialog#epochDialog .epoch-body {
   flex: 1 1 auto;
   min-height: 0;
