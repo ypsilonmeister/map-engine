@@ -34,6 +34,9 @@ import {
 } from './bloom.js';
 import { EDGE_FLOW, flowEdges, writeFlow, advanceFlow, flowNeedsFrame } from './edge_flow.js';
 import { eraNodeColors } from './era_shade.js';
+import {
+  HIST, HIST_STRINGS, histBinCount, yearHistogram, binAtX, centroid, histVisible, easeOutCubic,
+} from './year_hist.js';
 import { getLang, onLangChange } from './lang.js';
 import {
   FREEZE,
@@ -524,6 +527,8 @@ const playIconEl = playBtn.querySelector('.play-icon');
 const playTextEl = playBtn.querySelector('.play-text');
 let playing = false;
 let selectedId = null;
+let histBinIds = null; // 年代ヒストグラムで強調中のノード id（Set）
+let frameNo = 0;       // 描画フレームの通し番号
 let simStarted = false;
 let fitCheckPending = false;
 let cameraMode = 'init';
@@ -598,6 +603,7 @@ function applyTime({ suppressSpawn = false } = {}) {
     o.searchHit = q !== '' && hit;
     let dim = hit ? 1 : 0.18;
     if (nbrs) dim = nbrs.has(n.id) ? 1 : 0.1;
+    else if (histBinIds) dim = histBinIds.has(n.id) ? 1 : 0.18;
     o.dim = dim;
   }
   for (const n of data.nodes) nodeObjs.get(n.id).neighbor = Boolean(nbrs?.has(n.id));
@@ -687,6 +693,7 @@ function dismissIntro() {
   introOpen = false;
   introHighlightActive = false;
   introEl.hidden = true;
+  syncYearHist();
   invalidate();
 }
 
@@ -871,6 +878,7 @@ epochDialog.addEventListener('close', () => {
       epochAutoRotateHold = null;
     }
   }
+  syncYearHist();
 });
 
 // 非モーダルでは Esc で閉じないため、明示的に閉じる
@@ -882,6 +890,8 @@ playBtn.addEventListener('click', () => {
   dismissIntro();
   playing = !playing;
   updatePlayBtnUI();
+  if (playing) clearHistHighlight();
+  syncYearHist();
   if (!playing) return;
   const min = Number(slider.min);
   const max = Number(slider.max);
@@ -915,6 +925,7 @@ setInterval(() => {
       showNextEpoch();
     }
   }
+  if (!playing) syncYearHist();
 }, 60);
 
 // モバイル「表示設定」開閉
@@ -948,7 +959,7 @@ let guideState = Guide.createGuideState({ reduced: reducedMotion });
 let savedBeforeGuide = null; // { camPos, target, autoRotate }
 let guideReturnFocusEl = null;
 let lastRestore = null; // 直近の復元の補正（計測用）
-let camAnim = null; // { type: 'focus'|'overview'|'restore', elapsed, duration, startPos, startTarget, endPos, endTarget, startOffset, endOffset, restoreAutoRotate }
+let camAnim = null; // { type: 'focus'|'overview'|'restore'|'hist', elapsed, duration, startPos, startTarget, endPos, endTarget, startOffset, endOffset, restoreAutoRotate }
 let curViewOffset = { x: 0, y: 0 };
 // 詳細ボトムシート（720px 以下）。ガイド外では view offset の y をここが持つ
 const sheetOffset = { current: 0, target: 0 };
@@ -1150,6 +1161,207 @@ function focusCurrentStep({ instant = false } = {}) {
   moveCameraTo(goal, { type: 'focus', instant });
 }
 
+// ---- 年代ヒストグラム（#8） ----
+const histYears = new Set(data.nodes.filter(n => n.year != null).map(n => n.year)).size;
+const histEnabled = CONFIG.YEAR_HISTOGRAM !== false
+  && new URLSearchParams(location.search).get('yearHist') !== 'off'
+  && histYears > 0;
+const histEl = document.createElement('div');
+const histCanvas = document.createElement('canvas');
+let histBins = [];
+let histSelected = -1;
+let histWidth = 0;
+let histPointer = null; // { id, bin }
+let histLastJump = null;
+if (histEnabled) {
+  histEl.id = 'yearHist';
+  histEl.setAttribute('role', 'group');
+  histEl.tabIndex = 0;
+  histEl.hidden = true;
+  histEl.inert = true;
+  histEl.appendChild(histCanvas);
+  mapArea.appendChild(histEl);
+}
+
+const histInnerWidth = () => Math.max(mapArea.clientWidth - 2 * HIST.sidePad, 0);
+
+function updateHistLabel() {
+  let label = tOr(lang, 'yearHistAria', HIST_STRINGS[lang].yearHistAria);
+  const bin = histBins[histSelected];
+  if (bin?.count) {
+    const from = formatYear(bin.yearMin, lang);
+    const to = formatYear(bin.yearMax, lang);
+    label += `: ${from === to ? from : `${from} – ${to}`} (${bin.count})`;
+  }
+  histEl.setAttribute('aria-label', label);
+}
+
+// canvas は作り直し・ビンの選択のときだけ描く
+function drawYearHist() {
+  if (!histEnabled || histEl.hidden) return;
+  const ctx = histCanvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const css = getComputedStyle(document.documentElement);
+  const binW = histInnerWidth() / histBins.length;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, histWidth, HIST.bandH);
+  for (const bin of histBins) {
+    if (!bin.count) continue;
+    const selected = bin.index === histSelected;
+    const h = Math.max(bin.height01 * 40, HIST.minBarPx);
+    ctx.globalAlpha = selected ? 1 : 0.55;
+    ctx.fillStyle = css.getPropertyValue(selected ? '--accent-2' : '--accent').trim();
+    ctx.fillRect(HIST.sidePad + bin.index * binW, HIST.bandH - h, Math.max(binW - 1, 1), h);
+  }
+  updateHistLabel();
+}
+
+// 幅は帯ではなく地図領域から取る（非表示中の帯の幅は 0 になる）
+function rebuildYearHist() {
+  histWidth = mapArea.clientWidth;
+  const dpr = window.devicePixelRatio || 1;
+  histCanvas.width = Math.max(Math.round(histWidth * dpr), 1);
+  histCanvas.height = Math.round(HIST.bandH * dpr);
+  histBins = yearHistogram(data.nodes, histBinCount(histInnerWidth(), histYears));
+  const first = histBinIds?.values().next().value;
+  histSelected = histBins.findIndex(b => b.ids.includes(first));
+  drawYearHist();
+}
+
+// 表示条件が変わる箇所で同期的に呼ぶ（描画はオンデマンドなので rAF に頼らない）
+function syncYearHist() {
+  if (!histEnabled) return;
+  const visible = histVisible({
+    enabled: histEnabled, playing, epochOpen: epochDialog.open,
+    guideActive: guideState.active, introShown: introOpen,
+  });
+  if (visible === !histEl.hidden) return;
+  histEl.hidden = !visible;
+  histEl.inert = !visible;
+  mapArea.classList.toggle('year-hist-on', visible);
+  if (visible) rebuildYearHist();
+  else histPointer = null;
+}
+
+function clearHistHighlight() {
+  if (!histBinIds) return;
+  histBinIds = null;
+  histSelected = -1;
+  applyTime({ suppressSpawn: true });
+  drawYearHist();
+}
+
+function recordHistArrival(jump) {
+  jump.frameEnd = frameNo;
+  jump.tEnd = performance.now();
+  jump.targetAtEnd = controls.target.toArray();
+  const c = centroid(histBins[jump.bin]?.ids ?? [], id => pos.get(id));
+  jump.centroidAtEnd = c && [c.x, c.y, c.z];
+}
+
+function jumpToBin(k) {
+  const bin = histBins[k];
+  if (!histEnabled || histEl.hidden || !bin?.count) return;
+  const center = centroid(bin.ids, id => pos.get(id));
+  if (!center) return;
+  const jump = {
+    bin: k, tDown: performance.now(), frameDown: frameNo, camBefore: camera.position.toArray(),
+    frameMoved: null, frameEnd: null, tEnd: null, targetAtEnd: null, centroidAtEnd: null,
+    restoredYear: false, reduced: reducedMotion,
+  };
+  histLastJump = jump;
+  if (selectedId) clearSelection();
+  // ビン内に年で隠れているノードがあれば、年スライダーを戻す
+  if (bin.yearMax > currentYear()) {
+    setPlayYear(Number(slider.max));
+    jump.restoredYear = true;
+  }
+  histBinIds = new Set(bin.ids);
+  histSelected = k;
+  applyTime({ suppressSpawn: true });
+  drawYearHist();
+
+  // 全景を保つ状態から外し、以後の fit が移動先を書き換えないようにする
+  cameraMode = Guide.nextCameraMode(cameraMode, 'select-move').mode;
+  controls.autoRotate = false;
+  autoRotateFade = null;
+  controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
+  const fit = Guide.computeFitCamera({
+    points: fitPoints(histBinIds), viewport: fitViewport(),
+    direction: camera.position.clone().sub(controls.target),
+  });
+  const offset = toVec(fit.position).sub(toVec(fit.target));
+  const endTarget = toVec(center);
+  const endPos = endTarget.clone().add(offset);
+  if (reducedMotion) {
+    camAnim = null;
+    camera.position.copy(endPos);
+    controls.target.copy(endTarget);
+    clearViewOffsetNow();
+    controls.update();
+  } else {
+    camAnim = {
+      type: 'hist',
+      jump,
+      ids: bin.ids,
+      offset,
+      elapsed: 0,
+      duration: HIST.moveSec, // 「1.0 秒以内に完了」に対して、遅いフレームの分の余裕を残す
+      startPos: camera.position.clone(),
+      startTarget: controls.target.clone(),
+      endPos,
+      endTarget,
+      startOffset: { x: curViewOffset.x, y: curViewOffset.y },
+      endOffset: { x: 0, y: 0 },
+    };
+  }
+  invalidate();
+}
+
+if (histEnabled) {
+  const binAtEvent = ev => binAtX(
+    ev.clientX - histEl.getBoundingClientRect().left - HIST.sidePad, histInnerWidth(), histBins.length);
+  // 帯の操作は地図の回転・選択へ流さない
+  histEl.addEventListener('pointerdown', ev => {
+    ev.stopPropagation();
+    if (!ev.isPrimary || ev.button !== 0) return;
+    histPointer = { id: ev.pointerId, bin: binAtEvent(ev) };
+    try {
+      histEl.setPointerCapture(ev.pointerId);
+    } catch (err) {
+      console.warn('Pointer capture unavailable:', err);
+    }
+    jumpToBin(histPointer.bin);
+  });
+  histEl.addEventListener('pointermove', ev => {
+    if (histPointer?.id !== ev.pointerId) return;
+    ev.stopPropagation();
+    const k = binAtEvent(ev);
+    if (k === histPointer.bin) return;
+    histPointer.bin = k;
+    jumpToBin(k);
+  });
+  for (const type of ['pointerup', 'pointercancel']) {
+    histEl.addEventListener(type, ev => {
+      if (histPointer?.id !== ev.pointerId) return;
+      ev.stopPropagation();
+      histPointer = null;
+    });
+  }
+  histEl.addEventListener('keydown', ev => {
+    const filled = histBins.filter(b => b.count).map(b => b.index);
+    let k;
+    if (ev.key === 'ArrowLeft') k = filled.findLast(i => histSelected < 0 || i < histSelected);
+    else if (ev.key === 'ArrowRight') k = filled.find(i => i > histSelected);
+    else if (ev.key === 'Home') k = filled[0];
+    else if (ev.key === 'End') k = filled.at(-1);
+    else if (ev.key === 'Escape') clearHistHighlight();
+    else return;
+    ev.preventDefault();
+    if (k !== undefined) jumpToBin(k);
+  });
+}
+
 // ---- 全景の fit ----
 function fitViewport() {
   return {
@@ -1159,9 +1371,10 @@ function fitViewport() {
   };
 }
 // 現在表示対象のノード（ガイド中は全ノード）の実座標
-function fitPoints() {
+function fitPoints(ids = null) {
   const out = [];
   for (const n of data.nodes) {
+    if (ids && !ids.has(n.id)) continue;
     const o = nodeObjs.get(n.id);
     if (!guideState.active && !o.timeVisible) continue;
     const p = pos.get(n.id);
@@ -1277,6 +1490,7 @@ function renderGuideUI() {
   document.body.classList.toggle('guide-active', active);
   controlsEl.inert = active;
   guidePanel.hidden = !active;
+  syncYearHist();
   if (!active) {
     guidePanel.classList.remove('overview');
     edgeTagEl.hidden = true;
@@ -1345,6 +1559,7 @@ function startGuide(storyId, triggerEl) {
     epochQueue.length = 0;
     epochDialog.close();
   }
+  clearHistHighlight();
 
   if (!guideState.active) {
     // 復元移動中に再開された場合は、復元を即座に完了させてから保存する
@@ -1432,6 +1647,7 @@ function onGuideTogglePause() {
 
 function onOverviewClick() {
   dismissIntro();
+  clearHistHighlight();
   sheetManual = false;
   if (guideState.active) {
     guideState = Guide.showOverview(guideState);
@@ -1569,6 +1785,7 @@ function resize() {
   }
   const resized = viewSize !== null && (viewSize.w !== w || viewSize.h !== h);
   viewSize = { w, h };
+  if (histEnabled && !histEl.hidden && histWidth !== mapArea.clientWidth) rebuildYearHist();
   refreshSheetGeom();
   if (guideState.active && !guideState.overview) {
     const goal = computeStepCamera(camAnim?.endPos ?? camera.position);
@@ -1826,10 +2043,11 @@ renderer.domElement.addEventListener('click', ev => {
   if (guideState.active) return; // ガイド中は選択・解除とも無効
   if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
   const picked = pickNode(ev);
-  if (!picked) { clearSelection(); return; }
+  if (!picked) { clearHistHighlight(); clearSelection(); return; }
   selectNode(picked);
 });
 function selectNode(n) {
+  clearHistHighlight();
   selectedId = n.id;
   sheetStage = 'peek';
   sheetManual = false;
@@ -1869,6 +2087,7 @@ onLangChange(nextLang => {
   fitCheckPending = true;
   renderLegend();
   updatePlayBtnUI();
+  if (histEnabled) updateHistLabel();
   applyTime({ suppressSpawn: true }); // ラベル差し替えの再描画もここで要求される
   if (selectedId && byId.has(selectedId)) {
     const n = byId.get(selectedId);
@@ -2336,6 +2555,31 @@ if (engineDebug) {
         gain: pulseGain(epochPulse, reducedMotion),
       };
     },
+    yearHist() {
+      const rect = histEl.getBoundingClientRect();
+      const objs = [...nodeObjs.entries()];
+      return {
+        enabled: histEnabled,
+        visible: histEnabled && !histEl.hidden,
+        inert: histEl.inert,
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        binCount: histBins.length,
+        binWidth: histBins.length ? histInnerWidth() / histBins.length : 0,
+        bins: histBins.map(({ count, yearLo, yearHi, yearMin, yearMax, density, ids }) =>
+          ({ count, yearLo, yearHi, yearMin, yearMax, density, ids: [...ids] })),
+        selected: histSelected,
+        yearNodeCount: data.nodes.filter(n => n.year != null).length,
+        currentYear: currentYear(),
+        selectedId,
+        lit: histBinIds ? objs.filter(([, o]) => o.dim === 1).map(([id]) => id) : null,
+        spawning: objs.filter(([, o]) => o.spawnLeft > 0).length,
+        hidden: objs.filter(([, o]) => !o.timeVisible).map(([id]) => id),
+        lastJump: histLastJump && { ...histLastJump },
+      };
+    },
+    jumpToBin(k) {
+      jumpToBin(k);
+    },
     setQualityTier(n) {
       quality.force(n, performance.now());
       invalidate();
@@ -2625,6 +2869,12 @@ if (perf.enabled) {
 
 frame = (rawDt, takeInvalidation) => {
   perf.count('frame');
+  frameNo++;
+  // 動きを減らす設定の即時移動は、次の描画フレームを到達とする
+  if (histLastJump?.reduced && histLastJump.frameEnd === null) {
+    histLastJump.frameMoved = frameNo;
+    recordHistArrival(histLastJump);
+  }
   const dt = Math.min(rawDt, 0.05);     // 物理シミュレーション用（低FPSでも発散させない）
   const realDt = Math.min(rawDt, 0.25); // 演出・カメラ補間・自動送り用（休止・タブ復帰の初回は 0）
   let dirty = false;
@@ -2700,19 +2950,32 @@ frame = (rawDt, takeInvalidation) => {
         camAnim.endOffset = { x: updated.viewOffset.x, y: updated.viewOffset.y };
       }
     }
-    camAnim.elapsed += realDt;
+    const isHist = camAnim.type === 'hist';
+    if (isHist) {
+      // ノードが動いていても完了時に重心へ着くよう、終点を毎フレーム取り直す
+      camAnim.endTarget.copy(centroid(camAnim.ids, id => pos.get(id)));
+      camAnim.endPos.copy(camAnim.endTarget).add(camAnim.offset);
+    }
+    // 帯からの移動は実時間で進め（低 FPS でも時間内に着く）、停止後の最初のフレーム（dt = 0）でも動かす
+    camAnim.elapsed += !isHist ? realDt : camAnim.elapsed === 0 ? Math.max(rawDt, 1 / 60) : rawDt;
     const rawT = camAnim.duration > 0 ? Math.min(camAnim.elapsed / camAnim.duration, 1) : 1;
-    const t = Guide.easeInOutCubic(rawT);
+    const t = isHist ? easeOutCubic(rawT) : Guide.easeInOutCubic(rawT);
     camera.position.lerpVectors(camAnim.startPos, camAnim.endPos, t);
     controls.target.lerpVectors(camAnim.startTarget, camAnim.endTarget, t);
     const ox = camAnim.startOffset.x + (camAnim.endOffset.x - camAnim.startOffset.x) * t;
     const oy = camAnim.startOffset.y + (camAnim.endOffset.y - camAnim.startOffset.y) * t;
     applyViewOffset(ox, guideState.active ? oy : sheetOffset.current);
+    if (isHist && camAnim.jump.frameMoved === null
+      && camera.position.distanceToSquared(new THREE.Vector3().fromArray(camAnim.jump.camBefore)) > 0) {
+      camAnim.jump.frameMoved = frameNo;
+    }
     if (rawT >= 1) {
       const finished = camAnim;
       camAnim = null;
       if (finished.type === 'focus' && activeCur) {
         prevFocusMid.copy(pos.get(activeCur.idA)).add(pos.get(activeCur.idB)).multiplyScalar(0.5);
+      } else if (finished.type === 'hist') {
+        recordHistArrival(finished.jump);
       } else if (finished.type === 'restore') {
         clearViewOffsetNow();
         controls.autoRotate = autoRotateAllowed(finished.restoreAutoRotate);

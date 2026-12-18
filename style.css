@@ -210,6 +210,25 @@ label { font-size: 13px; color: #c6cbdd; display: inline-flex; align-items: cent
 #stage { position: absolute; inset: 0; }
 #stage canvas { display: block; width: 100%; height: 100%; }
 
+/* 年代ヒストグラム（下端の帯。矩形の外へ当たり判定を広げない） */
+#mapArea { --year-hist-h: 48px; }
+#yearHist {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--year-hist-h);
+  z-index: 20;
+  background: rgba(var(--sheet-rgb), .5);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#yearHist[hidden] { display: none; }
+#yearHist:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; }
+#yearHist canvas { display: block; width: 100%; height: 100%; }
+
 /* 全体へ戻るボタン（常時左上） */
 .map-btn {
   position: absolute;
@@ -519,6 +538,10 @@ label { font-size: 13px; color: #c6cbdd; display: inline-flex; align-items: cent
   box-shadow: 0 10px 30px rgba(0, 0, 0, .4);
 }
 body.guide-active #detail { display: none; }
+/* デスクトップのパネルは年代ヒストグラムに重ねない */
+@media (min-width: 721px) {
+  #mapArea.year-hist-on #detail { max-height: calc(100% - 24px - var(--year-hist-h)); }
+}
 /* 詳細シート用の行。720px 超では箱を作らず、× の配置は従来どおり */
 #detail .sheet-bar { display: contents; }
 #detail .sheet-handle { display: none; }
