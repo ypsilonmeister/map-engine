@@ -19,9 +19,9 @@ test('不正な設定は質感なしと理由', () => {
   }
 });
 
-test('不透明度は 0.06 を超えない', () => {
-  assert.equal(BG_TEXTURE.maxOpacity, 0.06);
-  assert.equal(resolveBackgroundTexture({ src: 'a.png', opacity: 0.5 }).value.opacity, 0.06);
+test('不透明度は 0.20 を超えない', () => {
+  assert.equal(BG_TEXTURE.maxOpacity, 0.20);
+  assert.equal(resolveBackgroundTexture({ src: 'a.png', opacity: 0.5 }).value.opacity, 0.20);
   assert.equal(resolveBackgroundTexture({ src: 'a.png', opacity: 0.04 }).value.opacity, 0.04);
 });
 

@@ -2,7 +2,7 @@
 // 絵柄（画像）と不透明度・タイル寸法は各地図の config.js の BACKGROUND_TEXTURE が決める（純関数）。
 
 export const BG_TEXTURE = Object.freeze({
-  maxOpacity: 0.06,            // 受け入れ条件: 不透明度の上限
+  maxOpacity: 0.20,            // 不透明度の上限（2026-12-18 改訂: 0.06 では実機で知覚できず、ラベルコントラスト条件を本当の守りとする）
   maxFileBytes: 512 * 1024,    // 地図ごとに1枚・512KB 以下
   maxGpuBytes: 4 * 1024 * 1024, // GPU メモリ増の上限（RGBA8・ミップマップなし）
   defaultTile: 256,            // CSS px。タイル1枚の画面上の一辺

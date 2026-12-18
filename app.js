@@ -283,7 +283,8 @@ renderer.domElement.addEventListener('webglcontextrestored', () => {
 });
 const scene = new THREE.Scene();
 if (bgTextureCfg.value) {
-  stage.style.backgroundColor = THEME.background;
+  // THEME.background は数値（0x070a14）なので、CSS 色文字列へ変換してから渡す
+  stage.style.backgroundColor = hexColor(THEME.background);
   renderer.setClearColor(0x000000, 0);
 } else {
   scene.background = new THREE.Color(THEME.background);
