@@ -45,6 +45,14 @@ def step_of(source):
         return min(ws) - STEP_OFFSET
     return STEP_RANK[min(ws)]
 
+def publish_source(raw):
+    """公開データ用の出所。作業台帳の W 番号は内部の台帳情報なので公開側には載せない
+    （CSV の「出所W番号」欄にだけ残る）。W 番号以外の断片があれば、それだけを残す。"""
+    rest = re.sub(r"W-\d+", "", raw or "")
+    parts = [p.strip() for p in re.split(r"[;,/]", rest)]
+    parts = [p for p in parts if any(ch.isalnum() for ch in p)]
+    return ";".join(parts) or None
+
 LABEL_TEXT_COLOR = "#e8eaf2"
 THEME_KEYS = {"background", "accent", "accent2", "stars"}
 
@@ -132,7 +140,7 @@ def main():
                 "desc": r["一言"],
                 "year": int(year) if year.lstrip("-").isdigit() else None,
                 "yearConf": r["年確度"],
-                "source": r["出所W番号"],
+                "source": publish_source(r["出所W番号"]),
                 "step": step_of(r["出所W番号"]),
                 "wiki": (r.get("wiki") or "").strip() or None,
                 "wiki_en": (r.get("wiki_en") or "").strip() or None,
@@ -156,7 +164,7 @@ def main():
             eyear = (r.get("関係発見年") or "").strip()
             edges.append({
                 "s": s, "t": t, "type": r["種別"], "basis": r["根拠"], "basis_en": (r.get("basis_en") or "").strip() or None,
-                "source": r["出所W番号"],
+                "source": publish_source(r["出所W番号"]),
                 "year": int(eyear) if eyear.lstrip("-").isdigit() else None,
                 "yearConf": (r.get("年確度（エッジ）") or "").strip(),
                 "step": max(by_id[s]["step"], by_id[t]["step"]),
@@ -164,6 +172,18 @@ def main():
     missing = [e for e in edges if e["s"] not in by_id or e["t"] not in by_id]
     if missing:
         print("端点が存在しないエッジ:", missing, file=sys.stderr); sys.exit(1)
+    # 読者向けの文（説明・根拠・エポック）に作業台帳の W 番号が混入していたら止める
+    prose_leaks = []
+    for n in nodes:
+        for f in ("desc", "desc_en", "epoch", "epoch_en"):
+            if n.get(f) and re.search(r"W-\d+", n[f]):
+                prose_leaks.append(f"node {n['id']}.{f}")
+    for e in edges:
+        for f in ("basis", "basis_en"):
+            if e.get(f) and re.search(r"W-\d+", e[f]):
+                prose_leaks.append(f"edge {e['s']}->{e['t']}.{f}")
+    if prose_leaks:
+        print("公開文に W 番号が混入しています:", prose_leaks, file=sys.stderr); sys.exit(1)
     with open("data.json", "w", encoding="utf-8") as f:
         out = {"nodes": nodes, "edges": edges}
         palette_path = os.path.join(os.getcwd(), "palette.json")
