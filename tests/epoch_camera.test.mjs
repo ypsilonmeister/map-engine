@@ -41,6 +41,19 @@ test('1 点だけでも寄りすぎない（下限距離）', () => {
   assert.ok(Math.abs(d - g.distance) < 1e-6);
 });
 
+test('全景が大きいときは、単独ノードでも全景比の下限までしか寄らない', () => {
+  const one = [pt(10, 10, 10, 1)];
+  const g = epochCameraGoal({ points: one, viewport: vp, current: cur, overviewDistance: 300 });
+  assert.ok(Math.abs(g.distance - 300 * EPOCH_CAMERA.minOverviewRatio) < 1e-9);
+  // 全景が小さいときは従来の下限が効く
+  const g2 = epochCameraGoal({ points: one, viewport: vp, current: cur, overviewDistance: 40 });
+  assert.ok(Math.abs(g2.distance - EPOCH_CAMERA.minDistance) < 1e-9);
+  // 集合自体が大きいときは下限に触らない
+  const g3 = epochCameraGoal({ points: set, viewport: vp, current: cur, overviewDistance: 100 });
+  const g4 = epochCameraGoal({ points: set, viewport: vp, current: cur });
+  assert.ok(Math.abs(g3.distance - g4.distance) < 1e-9);
+});
+
 test('引きすぎている位置からも寄る（拡大方向）', () => {
   const far = { position: { x: 0, y: 340, z: 1280 }, target: { x: 0, y: 0, z: 0 } };
   const near = [pt(0, 0, 0), pt(10, 5, 0)];
