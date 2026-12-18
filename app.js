@@ -34,6 +34,9 @@ import {
 } from './bloom.js';
 import { EDGE_FLOW, flowEdges, writeFlow, advanceFlow, flowNeedsFrame } from './edge_flow.js';
 import { eraNodeColors } from './era_shade.js';
+import {
+  BG_VERT, BG_FRAG, resolveBackgroundTexture, textureRejectReason, gpuBytes, tileRepeat, bgTextureEnabled,
+} from './background_texture.js';
 import { createViewMode, toggleViewMode, stepViewMode, targetZScale, VIEW_MODE_STRINGS } from './view_mode.js';
 import {
   HIST, HIST_STRINGS, histBinCount, yearHistogram, binAtX, centroid, histVisible, easeOutCubic,
@@ -343,6 +346,56 @@ if (THEME.stars !== null) {
   }));
   scene.add(stars);
 }
+
+// ---- 背景の質感（絵柄・不透明度・タイル寸法は地図側 config.js の BACKGROUND_TEXTURE） ----
+// 画面全体の1枚の板を最背面に描く。静止しており、読み込み完了時に1回だけ再描画を要求する。
+const bgTexture = { mesh: null, mat: null };
+function setupBackgroundTexture() {
+  if (!bgTextureEnabled(location.search)) return;
+  const { value: cfg, reason } = resolveBackgroundTexture(CONFIG.BACKGROUND_TEXTURE);
+  if (reason) console.warn('Invalid BACKGROUND_TEXTURE:', reason);
+  if (!cfg) return;
+  fetch(new URL(cfg.src, document.baseURI))
+    .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.blob(); })
+    .then(async blob => {
+      const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
+      const bad = textureRejectReason({ fileBytes: blob.size, width: bmp.width, height: bmp.height });
+      if (bad) { bmp.close(); throw new Error(bad); }
+      const tex = new THREE.Texture(bmp);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.minFilter = tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = false;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.flipY = false;
+      tex.needsUpdate = true;
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uMap: { value: tex }, uOpacity: { value: cfg.opacity },
+          uRepeat: { value: new THREE.Vector2(1, 1) },
+        },
+        vertexShader: BG_VERT, fragmentShader: BG_FRAG,
+        // 不透明リストの先頭（renderOrder 最小）で描き、ノード・辺より前に背景色へ重ねる
+        transparent: false, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+        blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+        depthTest: false, depthWrite: false, fog: false,
+      });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = -1000;
+      mesh.matrixAutoUpdate = false;
+      scene.add(mesh);
+      Object.assign(bgTexture, { mesh, mat, tile: cfg.tile, opacity: cfg.opacity, width: bmp.width, height: bmp.height });
+      updateBackgroundRepeat();
+      invalidate();
+    })
+    .catch(err => console.warn('BACKGROUND_TEXTURE not used:', err.message));
+}
+function updateBackgroundRepeat() {
+  if (!bgTexture.mat) return;
+  bgTexture.mat.uniforms.uRepeat.value.set(...tileRepeat(stage.clientWidth, stage.clientHeight, bgTexture.tile));
+}
+setupBackgroundTexture();
+// ---- 背景の質感ここまで ----
 
 // 文字寸法はテクスチャと別に持つ（衝突判定・タグ配置・カメラの fit はテクスチャ無しで行う）
 const LABEL_FONT = '28px sans-serif';
@@ -1827,6 +1880,7 @@ function resize() {
   renderer.setSize(w, h);
   camera.aspect = w / h;
   guideLineMat.resolution.set(w, h);
+  updateBackgroundRepeat();
   for (const batch of edgeBatches.values()) {
     for (const layer of batch.layers) layer.mat.resolution.set(w, h);
   }
@@ -2522,6 +2576,13 @@ window.addEventListener('blur', () => endDrag({ inertia: false }));
 if (engineDebug) {
   window.__mapEngineDebug = Object.freeze({
     epochEvents: epochEventLog,
+    bgTexture() {
+      return {
+        loaded: Boolean(bgTexture.mesh), opacity: bgTexture.opacity ?? null, tile: bgTexture.tile ?? null,
+        width: bgTexture.width ?? null, height: bgTexture.height ?? null,
+        gpuBytes: bgTexture.width ? gpuBytes(bgTexture.width, bgTexture.height) : 0,
+      };
+    },
     nodeScreenPos(id) {
       const point = pos.get(id)?.clone().project(camera);
       if (!point) return null;
