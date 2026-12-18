@@ -1,6 +1,6 @@
 // 年代ヒストグラム（#8）の確認。usage: [PLAYWRIGHT=<playwright の index.mjs>] node tools/perf/histogram.mjs
 // tools/perf/fixture を配信し、寸法・当たり判定・移動・非表示と復帰・ON/OFF の p95 を確かめる。
-// 環境変数: SECTIONS=layout,move,hide,perf、VIEWPORTS、CHROME、SOFTWARE=0（SwiftShader を指定しない）
+// 環境変数: SECTIONS=layout,move,hide,perf（timing は移動時間だけを測る）、VIEWPORTS、CHROME、SOFTWARE=0（SwiftShader を指定しない）
 // QUALITY=0〜3 は描画品質の固定段階（既定 0。GPU の無い環境で移動時間を見るときに下げる）。
 // 静止を待つ区間は、選択中に描画を続ける光点を ?edgeFlow=off で止める。
 // MAP_DIR=<地図リポジトリのルート> を付けると、その地図でのスモークだけを行う。
@@ -125,6 +125,19 @@ async function press(page, name, i, how, { still: atRest = true } = {}) {
   report(ok, `${name} 移動先は重心`, info);
   report(sameSet(h.lit, h.bins[i].ids), `${name} 強調はビンのノード`, { lit: h.lit?.length, count: h.bins[i].count });
   return h;
+}
+
+async function timing(vp) {
+  const name = `${vp.join('x')} q${QUALITY}`;
+  const { ctx, page } = await open(vp);
+  const filled = filledBins(await hist(page));
+  for (const how of ['tap', 'click']) {
+    for (const i of [filled[0].i, filled[filled.length >> 1].i, filled.at(-1).i]) {
+      await still(page);
+      await press(page, `${name} ${how} bin${i}`, i, how);
+    }
+  }
+  await ctx.close();
 }
 
 async function layout(vp) {
@@ -472,7 +485,7 @@ async function smoke(vp) {
 
 for (const vp of VIEWPORTS) {
   if (mapDir) await smoke(vp);
-  else for (const [key, run] of Object.entries({ layout, move, hide, perf })) {
+  else for (const [key, run] of Object.entries({ layout, move, hide, perf, timing })) {
     if (!SECTIONS.includes(key)) continue;
     try {
       await run(vp);

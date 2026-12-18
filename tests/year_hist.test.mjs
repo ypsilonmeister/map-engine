@@ -73,8 +73,9 @@ test('histVisible はどれか1つの条件で隠れる', () => {
   for (const key of Object.keys(base)) assert.equal(histVisible({ ...base, [key]: !base[key] }), false, key);
 });
 
-test('移動は最初のフレームから目に見えて進む', () => {
-  assert.ok(easeOutCubic(1 / 60 / 0.75) > 0.05);
+test('移動は最初のフレームから目に見えて進み、1.0 秒に余裕がある', () => {
+  assert.ok(HIST.moveSec <= 0.5);
+  assert.ok(easeOutCubic(1 / 60 / HIST.moveSec) > 0.05);
   assert.equal(easeOutCubic(0), 0);
   assert.equal(easeOutCubic(1), 1);
 });

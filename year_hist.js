@@ -1,7 +1,7 @@
 // 年代ヒストグラム（#8）の計算（純関数）。DOM・入力・カメラの配線は app.js が持つ。
 import { yearRankT } from './year_rank.js';
 
-export const HIST = { bandH: 48, hitH: 44, minBinPx: 4, maxBins: 48, sidePad: 8, minBarPx: 2 };
+export const HIST = { bandH: 48, hitH: 44, minBinPx: 4, maxBins: 48, sidePad: 8, minBarPx: 2, moveSec: 0.4 };
 
 export const HIST_STRINGS = {
   ja: { yearHistAria: '年代ヒストグラム' },

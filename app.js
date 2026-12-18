@@ -1238,6 +1238,8 @@ function recordHistArrival(jump) {
 function jumpToBin(k) {
   const bin = histBins[k];
   if (!histEnabled || histEl.hidden || !bin?.count) return;
+  const center = centroid(bin.ids, id => pos.get(id));
+  if (!center) return;
   const jump = {
     bin: k, tDown: performance.now(), frameDown: frameNo, camBefore: camera.position.toArray(),
     frameMoved: null, frameEnd: null, tEnd: null, targetAtEnd: null, centroidAtEnd: null,
@@ -1265,7 +1267,7 @@ function jumpToBin(k) {
     direction: camera.position.clone().sub(controls.target),
   });
   const offset = toVec(fit.position).sub(toVec(fit.target));
-  const endTarget = toVec(centroid(bin.ids, id => pos.get(id)));
+  const endTarget = toVec(center);
   const endPos = endTarget.clone().add(offset);
   if (reducedMotion) {
     camAnim = null;
@@ -1280,7 +1282,7 @@ function jumpToBin(k) {
       ids: bin.ids,
       offset,
       elapsed: 0,
-      duration: Guide.GUIDE_CAMERA_DURATION,
+      duration: HIST.moveSec, // 「1.0 秒以内に完了」に対して、遅いフレームの分の余裕を残す
       startPos: camera.position.clone(),
       startTarget: controls.target.clone(),
       endPos,
