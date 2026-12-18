@@ -1260,12 +1260,19 @@ function focusEpochCamera() {
     reduced: reducedMotion, guideActive: guideState.active, relatedSize: epochPulse?.related.size ?? 0,
   })) return;
   const to2d = viewMode.mode === '2d';
-  const goal = epochCameraGoal({
-    points: fitPoints(epochPulse.related),
+  const viewArgs = {
     viewport: fitViewport(),
     current: currentView(),
     is2d: to2d,
     zRatio: targetZScale(viewMode.mode) / viewMode.zScale,
+  };
+  // 関係集合が小さいときに寄りすぎないよう、全ノード（未出現を含む）を収める距離を下限の基準にする。
+  // 出現済みだけで測ると、序盤は全景自体が小さく出て下限が効かない
+  const overview = epochCameraGoal({ points: fitPoints(null, true), ...viewArgs });
+  const goal = epochCameraGoal({
+    points: fitPoints(epochPulse.related),
+    ...viewArgs,
+    overviewDistance: overview?.distance ?? 0,
   });
   if (!goal) return;
   // 全景追従（fit の再検査）に引き戻されないよう、手動相当の視点にする
@@ -1503,12 +1510,12 @@ function fitViewport() {
   };
 }
 // 現在表示対象のノード（ガイド中は全ノード）の実座標
-function fitPoints(ids = null) {
+function fitPoints(ids = null, includeHidden = false) {
   const out = [];
   for (const n of data.nodes) {
     if (ids && !ids.has(n.id)) continue;
     const o = nodeObjs.get(n.id);
-    if (!guideState.active && !o.timeVisible) continue;
+    if (!includeHidden && !guideState.active && !o.timeVisible) continue;
     const p = pos.get(n.id);
     out.push({
       x: p.x, y: p.y, z: p.z,
