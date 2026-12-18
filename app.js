@@ -34,6 +34,7 @@ import {
 } from './bloom.js';
 import { EDGE_FLOW, flowEdges, writeFlow, advanceFlow, flowNeedsFrame } from './edge_flow.js';
 import { eraNodeColors } from './era_shade.js';
+import { createViewMode, toggleViewMode, stepViewMode, targetZScale, VIEW_MODE_STRINGS } from './view_mode.js';
 import {
   HIST, HIST_STRINGS, histBinCount, yearHistogram, binAtX, centroid, histVisible, easeOutCubic,
 } from './year_hist.js';
@@ -146,6 +147,48 @@ for (const story of Array.isArray(stories) ? stories : []) {
   storyTabs.push(tab);
 }
 const settingsBtn = document.getElementById('settingsBtn');
+
+// 2D/3D 切替ボタン（設定ボタンの左へ差し込む）
+const viewModeBtn = document.createElement('button');
+viewModeBtn.type = 'button';
+viewModeBtn.id = 'viewModeBtn';
+settingsBtn.before(viewModeBtn);
+let viewMode = createViewMode();
+// 圧縮中・2D表示中は物理を止める（潰れた座標で力を計算すると反発が暴れるため）。
+// 座標は復帰時にそのまま戻るので、止めている間のレイアウトは壊れない
+function viewModeHold() {
+  return viewMode.anim !== null || viewMode.mode === '2d';
+}
+function renderViewModeBtn() {
+  const key = viewMode.mode === '2d' ? 'to3d' : 'to2d';
+  viewModeBtn.textContent = tOr(lang, key, VIEW_MODE_STRINGS[lang][key]);
+  viewModeBtn.setAttribute('aria-pressed', String(viewMode.mode === '2d'));
+}
+viewModeBtn.addEventListener('click', () => {
+  dismissIntro();
+  clearHistHighlight();
+  viewMode = toggleViewMode(viewMode);
+  renderViewModeBtn();
+  if (viewMode.mode === '2d') {
+    // 圧縮後の形に合わせて、正面寄りの視点から全体が収まる位置へ
+    controls.autoRotate = false;
+    autoRotateFade = null;
+    cameraMode = Guide.nextCameraMode(cameraMode, guideState.active ? 'guide-overview' : 'overview').mode;
+    guideTrackFocus = false;
+    clearViewOffsetNow();
+    const ratio = targetZScale('2d') / viewMode.zScale;
+    const pts = fitPoints().map(p => ({ ...p, z: p.z * ratio }));
+    const fit = Guide.computeFitCamera({
+      points: pts, viewport: fitViewport(), direction: new THREE.Vector3(0, 0.3, 1),
+    });
+    moveCameraTo({
+      position: toVec(fit.position),
+      target: toVec(fit.target),
+      viewOffset: { x: 0, y: 0 },
+    }, { type: 'overview' });
+  }
+  invalidate();
+});
 
 // 読込・照合完了に応じて開始ボタンを有効化／エラー表示
 introExploreBtn.disabled = false;
@@ -2078,6 +2121,7 @@ renderer.domElement.addEventListener('pointercancel', () => { hoverPointer = nul
 
 updatePlayBtnUI();
 setupSlider();
+renderViewModeBtn();
 
 onLangChange(nextLang => {
   lang = nextLang;
@@ -2087,6 +2131,7 @@ onLangChange(nextLang => {
   fitCheckPending = true;
   renderLegend();
   updatePlayBtnUI();
+  renderViewModeBtn();
   if (histEnabled) updateHistLabel();
   applyTime({ suppressSpawn: true }); // ラベル差し替えの再描画もここで要求される
   if (selectedId && byId.has(selectedId)) {
@@ -2555,6 +2600,9 @@ if (engineDebug) {
         gain: pulseGain(epochPulse, reducedMotion),
       };
     },
+    viewMode() {
+      return { mode: viewMode.mode, zScale: viewMode.zScale, animating: !!viewMode.anim };
+    },
     yearHist() {
       const rect = histEl.getBoundingClientRect();
       const objs = [...nodeObjs.entries()];
@@ -2830,7 +2878,7 @@ function updateEdgeFlow(records, realDt) {
   }
 }
 function keepAnimating() {
-  return spinSpeed !== 0 || glowQuality !== glowTarget()
+  return spinSpeed !== 0 || glowQuality !== glowTarget() || viewMode.anim !== null
     || (!guideState.active && sheetOffset.current !== sheetOffset.target) || needsAnotherFrame({
     physicsRunning: !physicsFrozen,
     cameraAnimating: camAnim !== null,
@@ -2890,7 +2938,7 @@ frame = (rawDt, takeInvalidation) => {
   }
 
   // 1. 物理更新と収束判定
-  if (!physicsFrozen && dt > 0) {
+  if (!physicsFrozen && dt > 0 && !viewModeHold()) {
     const sub = 2, sdt = dt / sub;
     const m1 = stepPhysics(sdt, coolingHeat(sinceWake + sdt));
     const m2 = stepPhysics(sdt, coolingHeat(sinceWake + dt));
@@ -2905,6 +2953,26 @@ frame = (rawDt, takeInvalidation) => {
   }
   // 座標が変わったノードと辺だけを同期（凍結したフレームの最後の移動分もここで反映）
   if (syncPositions()) { dirty = true; perf.count('dirty.sync'); }
+
+  // 1b. 2D/3D 切替の z 圧縮遷移（座標へ比を掛け、通常の同期で画面へ反映する）
+  if (viewMode.anim) {
+    const step = stepViewMode(viewMode, realDt, reducedMotion);
+    viewMode = step.state;
+    if (step.factor !== 1) {
+      for (const [id, p] of pos) {
+        p.z *= step.factor;
+        vel.get(id).z *= step.factor;
+        movedIds.add(id);
+      }
+      syncPositions();
+      if (guideState.active && guideLine.visible) {
+        const cur = getActiveStoryAndStep();
+        if (cur) updateGuideLineVerts(cur.idA, cur.idB);
+      }
+      dirty = true;
+      perf.count('dirty.viewMode');
+    }
+  }
 
   // 2. 起動導入タイマー（通常モード）
   if (introAnimating()) {
