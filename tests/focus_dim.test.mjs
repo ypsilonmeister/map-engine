@@ -108,3 +108,42 @@ test('低次数ラベル: 減光後も候補に残り、解除の最初のフレ
   const frame0 = tag * show * focusFactor(null, 'D', 0);
   assert.equal(frame0, tag * showPlain);
 });
+
+// ---- 実際の配置判定（layoutLabels + labelStore）を通す回帰: 表示集合から外れたラベルも即復帰 ----
+import { layoutLabels, createReleaseMemory, TIER } from "../label_layout.js";
+
+test('選択で表示集合から外れたラベルも、解除の最初のフレームに選択前の表示値へ戻る', () => {
+  const view = { width: 400, height: 300 };
+  const mk = (id, x, y, over = {}) => ({
+    id, x, y, halfW: 30, halfH: 7, hNat: 14, depth: 100, tier: TIER.normal, degree: 1, wasShown: false, ...over,
+  });
+  // N002 は次数1の通常層。選択ノード(S)と近傍(priority)がすぐ隣に来ると、衝突で配置から外れる
+  const base = [mk('N002', 200, 150, { degree: 1 }), mk('X', 100, 50, { degree: 3 })];
+  const selected = [
+    ...base,
+    mk('S', 205, 150, { tier: TIER.force }),
+    mk('NB', 195, 152, { tier: TIER.priority, degree: 5 }),
+  ];
+  const store = createLabelStore({ create: id => ({ id }), dispose() {} });
+  const mem = createReleaseMemory();
+  const run = (cands, focusing, dt = 1 / 60) => {
+    const m = mem.frame(store, focusing);
+    const cs = cands.map(c => ({ ...c, wasShown: m.wasShown(c.id) }));
+    const { shown } = layoutLabels(cs, view);
+    store.reconcile(shown);
+    if (m.released) store.finish();
+    store.step(dt);
+    return shown.map(e => e.id);
+  };
+  // 選択前: 全フレームで収束して show = 1
+  for (let i = 0; i < 120; i++) run(base, false);
+  assert.equal(store.active.get('N002').show, 1);
+  // 選択中: N002 は配置から外れて消える
+  for (let i = 0; i < 120; i++) assert.ok(!run(selected, true).includes('N002'));
+  assert.equal(store.active.has('N002'), false);
+  // 解除の最初のフレーム: 選択前の表示値（1）へ即復帰
+  const shown = run(base, false);
+  assert.ok(shown.includes('N002'));
+  assert.equal(store.active.get('N002').show, 1);
+  assert.equal(store.active.get('X').show, 1);
+});

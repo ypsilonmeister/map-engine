@@ -7,7 +7,7 @@ import { LABEL, LABEL_MIN_OPACITY, isMajor, labelEmphasis, labelOpacity } from '
 import { GROUP_COLORS, EDGE_STYLES, THEME, hexColor, applyPalette, applyTheme } from './map_style.js';
 import { createEdgeBatch } from './edge_batch.js';
 import { edgeAlphas, EDGE_WIDTH_DEFAULT, resolveNormalAlphaScale } from './edge_style.js';
-import { layoutLabels, createLabelStore, labelScale, labelTier, forcesSearchHits, TIER } from './label_layout.js';
+import { layoutLabels, createLabelStore, labelScale, labelTier, createReleaseMemory, forcesSearchHits, TIER } from './label_layout.js';
 import * as CONFIG from '../config.js';
 import { presentGroups, spiralPoints } from './layout.js';
 import { resolveStartStory, resolveIntroHighlight } from './start_config.js';
@@ -2846,6 +2846,7 @@ const _up = new THREE.Vector3();
 const _labelPos = new THREE.Vector3();
 const _tmp = new THREE.Vector3();
 let dotsWereVisible = false;
+const releaseMemory = createReleaseMemory();
 
 // 表示するラベルを決めて状態を合わせ、スプライトへ反映する。フェードが未達なら true
 function updateLabels(focus, activeCur, W, H, dt) {
@@ -2877,6 +2878,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
     for (const { id } of entries) Object.assign(nodeObjs.get(id), { nudgeX: 0, nudgeY: 0 });
     labelRects = new Map();
   } else {
+    const mem = releaseMemory.frame(labelStore, focusActive || selectedId !== null);
     const candidates = [];
     for (const [id, o] of nodeObjs) {
       if (!(o.appear > 0.01) || !(o.tag.opacity >= LABEL_MIN_OPACITY)) continue;
@@ -2890,7 +2892,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
       candidates.push({
         id, x: center.x, y: center.y, halfW: m.w * px / 2, halfH: m.h * px / 2,
         hNat, depth, tier: o.tag.tier, degree: o.deg,
-        wasShown: labelStore.active.get(id)?.target === 1,
+        wasShown: mem.wasShown(id),
       });
     }
     const { shown, placed } = layoutLabels(candidates, {
@@ -2905,7 +2907,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
     }
     labelRects = placed;
     labelStore.reconcile(shown);
-    if (epochLabelSnap || bloomSnap) {
+    if (epochLabelSnap || bloomSnap || mem.released) {
       labelStore.finish();
       epochLabelSnap = false;
       bloomSnap = false;
