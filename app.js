@@ -3347,7 +3347,9 @@ frame = (rawDt, takeInvalidation) => {
           y: o.baseR * boost + 1.5,
           opacity: labelOpacity({
             major: o.major, deg: o.deg, dist: camera.position.distanceTo(o.group.position),
-            dim, appear: o.appear, emphasis: emph,
+            // エポック表示中の減光（0.35）はノードと辺だけに掛け、ラベルには掛けない。
+            // ガイドのフォーカス表示がラベルを減光しないのと同じ規則（文字は読めるままにする）
+            dim: ov ? 1 : dim, appear: o.appear, emphasis: emph,
           }) * bloom,
           tier,
         };
