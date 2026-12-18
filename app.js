@@ -26,7 +26,7 @@ import {
   epochCardView,
 } from './epoch.js';
 import * as EpochAuto from './epoch_auto.js';
-import { epochCameraGoal, shouldMoveCamera } from './epoch_camera.js';
+import { epochCameraGoal, shouldMoveCamera, isCenterOffscreen, shouldRefitEpoch } from './epoch_camera.js';
 import {
   reducePulse, advancePulse, pulseGain, pulseNeedsFrame, nodeOverride, edgeOverride,
 } from './epoch_pulse.js';
@@ -818,6 +818,7 @@ epochEvents.on(ev => {
 });
 let epochCard = null;
 let epochCardNodeId = null;
+let epochCamTouched = false; // このエポックでユーザーが地図を操作した（以後、寄せ直さない）
 let epochAutoRotateHold = null; // エポック表示前に自動回転していたか（バッチ終了で戻す）
 let epochCardRaf = null;
 let epochCardLast = null;
@@ -947,6 +948,7 @@ function showNextEpoch(prevReason = null) {
     total: epochBatchTotal,
     mode: epochCard.mode,
   });
+  epochCamTouched = false;
   focusEpochCamera();
 }
 
@@ -1271,6 +1273,22 @@ function focusEpochCamera() {
     target: toVec(goal.target),
     viewOffset: { x: curViewOffset.x, y: curViewOffset.y },
   }, { type: 'epoch' });
+}
+
+// カード表示中、主役の中心が画面外へ出たら、到着時に固定した関係集合の現在位置へ寄せ直す。
+// 連続追随ではない（画面内にいる間は動かさない）。手動操作・他のカメラ移動・カードの終了で以後止まる
+function refitEpochCameraIfNeeded() {
+  if (!epochPulse || !epochDialog.open) return;
+  if (camAnim && camAnim.type !== 'epoch') epochCamTouched = true;
+  const center = pos.get(epochPulse.nodeId);
+  if (!center) return;
+  const viewport = fitViewport();
+  const offscreen = !epochCamTouched && !camAnim
+    && isCenterOffscreen(center, { position: camera.position, target: controls.target }, viewport);
+  if (shouldRefitEpoch({
+    cardOpen: epochDialog.open, hasPulse: true, touched: epochCamTouched, reduced: reducedMotion,
+    guideActive: guideState.active, animating: camAnim !== null, offscreen,
+  })) focusEpochCamera();
 }
 
 // ---- 年代ヒストグラム（#8） ----
@@ -1870,6 +1888,7 @@ controls.addEventListener('start', () => {
   controls.autoRotate = false;
   autoRotateFade = null;
   camAnim = null;
+  epochCamTouched = true;
   if (!guideState.active) sheetManual = true;
   cameraMode = Guide.nextCameraMode(cameraMode, 'controls-start').mode;
   if (guideState.active && !guideState.overview) {
@@ -2521,6 +2540,7 @@ window.addEventListener('pointermove', ev => {
     // ドラッグ中に全景を追うとカメラが引き続けるので、手動の視点に切り替える
     cameraMode = Guide.nextCameraMode(cameraMode, 'node-drag-confirm').mode;
     camAnim = null;
+    epochCamTouched = true;
     sheetManual = true;
     clearViewOffsetNow();
     dragId = dragCandidate;
@@ -3152,6 +3172,7 @@ frame = (rawDt, takeInvalidation) => {
     camera.position.sub(controls.target).applyAxisAngle(camera.up, spinSpeed * realDt).add(controls.target);
     dirty = true;
   }
+  refitEpochCameraIfNeeded();
   if (controls.update()) { dirty = true; perf.count('dirty.controls'); }
   // 全景を保つ状態では、描画の前に実座標を検査してはみ出す分だけ距離を広げる
   if (!camAnim && Guide.FULL_VIEW_MODES.has(cameraMode)

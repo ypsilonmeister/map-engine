@@ -1,7 +1,7 @@
 // エポック到着時にカメラを寄せる位置の計算。純関数のみ（DOM / three.js 非依存）。
 // 寄せる対象の集合は epoch_pulse.js の relatedNodes（reducePulse が固定した related）をそのまま使う。
 // 移動そのもの（イージング・中止）は、ガイドと同じ app.js の camAnim の仕組みに載せる。
-import { computeFitCamera } from './guide.js';
+import { computeFitCamera, projectToScreen } from './guide.js';
 
 export const EPOCH_CAMERA = Object.freeze({
   minDistance: 24, // 関係ノードが少ない・近いときに寄りすぎない下限（ワールド単位）
@@ -43,4 +43,19 @@ export function epochCameraGoal({ points, viewport, current, is2d = false, zRati
 /** カメラを動かすか。reduced・ガイド中・集合が空のときは動かさない */
 export function shouldMoveCamera({ reduced, guideActive, relatedSize }) {
   return !reduced && !guideActive && relatedSize > 0;
+}
+
+/** 主役ノードの中心が描画領域の外か（カメラの後ろも外）。cam: { position, target } */
+export function isCenterOffscreen(center, cam, viewport) {
+  const s = projectToScreen(center, cam, viewport);
+  return !(s.depth > 0) || s.x < 0 || s.x > viewport.width || s.y < 0 || s.y > viewport.height;
+}
+
+/**
+ * 到着後の寄せ直しをするか。連続追随はしない。
+ * カード表示中・手動操作なし・移動中でないとき、主役の中心が画面外に出た時点だけ true。
+ * touched: そのエポックでユーザーが地図を操作した（ドラッグ／ホイール／ピンチ／ノードのドラッグ等）。
+ */
+export function shouldRefitEpoch({ cardOpen, hasPulse, touched, reduced, guideActive, animating, offscreen }) {
+  return !!(cardOpen && hasPulse && !touched && !reduced && !guideActive && !animating && offscreen);
 }

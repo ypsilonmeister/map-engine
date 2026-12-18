@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as Guide from '../guide.js';
-import { epochCameraGoal, shouldMoveCamera, EPOCH_CAMERA } from '../epoch_camera.js';
+import { epochCameraGoal, shouldMoveCamera, isCenterOffscreen, shouldRefitEpoch, EPOCH_CAMERA } from '../epoch_camera.js';
 
 const vp = { width: 1280, height: 720, fovY: 55 };
 const tall = { width: 360, height: 800, fovY: 55 };
@@ -59,4 +59,49 @@ test('reduced・ガイド中・空集合では動かさない', () => {
   assert.equal(shouldMoveCamera({ reduced: false, guideActive: true, relatedSize: 3 }), false);
   assert.equal(shouldMoveCamera({ reduced: false, guideActive: false, relatedSize: 0 }), false);
   assert.equal(shouldMoveCamera({ reduced: false, guideActive: false, relatedSize: 3 }), true);
+});
+
+// ---- 到着後の寄せ直し（#52 レビュー指摘 1） ----
+const camOf = g => ({ position: g.position, target: g.target });
+const base = { cardOpen: true, hasPulse: true, touched: false, reduced: false, guideActive: false, animating: false };
+
+test('isCenterOffscreen: 画面内は false、上下左右・背面は true', () => {
+  const g = epochCameraGoal({ points: set, viewport: tall, current: cur });
+  assert.equal(isCenterOffscreen(set[0], camOf(g), tall), false);
+  assert.equal(isCenterOffscreen({ x: 300, y: -5000, z: 40 }, camOf(g), tall), true);
+  assert.equal(isCenterOffscreen({ x: 99999, y: -80, z: 40 }, camOf(g), tall), true);
+  const behind = { x: g.position.x * 2 - g.target.x, y: g.position.y * 2 - g.target.y, z: g.position.z * 2 - g.target.z };
+  assert.equal(isCenterOffscreen(behind, camOf(g), tall), true);
+});
+
+test('shouldRefitEpoch: 画面外のときだけ、条件が揃えば true', () => {
+  assert.equal(shouldRefitEpoch({ ...base, offscreen: true }), true);
+  assert.equal(shouldRefitEpoch({ ...base, offscreen: false }), false); // 画面内の間は止まったまま
+  for (const k of ['touched', 'reduced', 'guideActive', 'animating']) {
+    assert.equal(shouldRefitEpoch({ ...base, [k]: true, offscreen: true }), false, k);
+  }
+  assert.equal(shouldRefitEpoch({ ...base, cardOpen: false, offscreen: true }), false); // 閉じたら止まる
+  assert.equal(shouldRefitEpoch({ ...base, hasPulse: false, offscreen: true }), false);
+});
+
+test('再生経路の回帰: 到着で収める→物理で主役が流れる→画面外で寄せ直し→再び収まる', () => {
+  const main = { ...pt(300, -80, 40) };
+  const related = [main, pt(320, -60, 20), pt(280, -100, 60), pt(310, -90, -30)];
+  const arrive = epochCameraGoal({ points: related, viewport: tall, current: cur });
+  let camera = camOf(arrive);
+  const decide = (center, touched = false) => shouldRefitEpoch({
+    ...base, touched, offscreen: isCenterOffscreen(center, camera, tall),
+  });
+  assert.equal(decide(main), false); // 到着直後は画面内、動かさない
+  // 物理で主役が画面の外まで流れる（レビュー実測: 画面下へ外れた）
+  const drifted = { ...main, y: main.y - 400 };
+  assert.equal(decide(drifted), true);
+  assert.equal(decide(drifted, true), false); // 手動操作済みなら寄せ直さない
+  // 到着時に固定した集合（点の数は同じ）の現在位置で目標を取り直す
+  const moved = related.map(p => (p === main ? drifted : p));
+  const refit = epochCameraGoal({ points: moved, viewport: tall, current: camera });
+  assert.ok(Guide.fitsInView(moved, camOf(refit), tall));
+  camera = camOf(refit);
+  assert.equal(isCenterOffscreen(drifted, camera, tall), false);
+  assert.equal(decide(drifted), false); // 収まったので止まる（連続追随しない）
 });
