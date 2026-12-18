@@ -88,3 +88,23 @@ test('エポックの脈動と同時でも互いを上書きしない（積）',
   const other = nodeOverride(state, 'E', { reduced: false, major: false });
   assert.ok(other.dim * focusFactor(keep, 'E', 1) <= 0.2);
 });
+
+// 回帰: 低次数ラベルが減光で候補の下限を割っても、解除直後の最初のフレームから選択前の値に戻る
+import { createLabelStore, stepLabelShow } from '../label_layout.js';
+import { LABEL_MIN_OPACITY } from '../label_opacity.js';
+
+test('低次数ラベル: 減光後も候補に残り、解除の最初のフレームで選択前と同じ表示値', () => {
+  const tag = labelOpacity({ major: false, deg: 1, dist: 200, dim: 1, appear: 1, emphasis: 0 });
+  const keep = focusKeepSet('A', edges, true);
+  const dimmed = tag * focusFactor(keep, 'D', 1);
+  assert.ok(tag >= LABEL_MIN_OPACITY, '選択前は候補');
+  assert.ok(dimmed < LABEL_MIN_OPACITY, '減光後の値は下限を割る（旧実装では候補から外れた）');
+  // 候補判定は減光前の値 → 選択中も候補のまま show は 1 に保たれる
+  const showPlain = 1;
+  let show = showPlain;
+  for (let i = 0; i < 30; i++) show = stepLabelShow(show, tag >= LABEL_MIN_OPACITY ? 1 : 0, 1 / 60);
+  assert.equal(show, 1);
+  // 解除: 係数 1 に戻る最初のフレームで、選択前の表示値と一致
+  const frame0 = tag * show * focusFactor(null, 'D', 0);
+  assert.equal(frame0, tag * showPlain);
+});

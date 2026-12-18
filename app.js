@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
-import { LABEL, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
+import { LABEL, LABEL_MIN_OPACITY, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
 import { GROUP_COLORS, EDGE_STYLES, THEME, hexColor, applyPalette, applyTheme } from './map_style.js';
 import { createEdgeBatch } from './edge_batch.js';
 import { edgeAlphas, EDGE_WIDTH_DEFAULT, resolveNormalAlphaScale } from './edge_style.js';
@@ -623,6 +623,7 @@ function focusIsEnabled() {
 }
 let focusKeep = null;  // 近傍に残すノード id の Set（無効なら null）
 let focusLevel = 0;    // 減光の度合い 0..1
+let focusActive = false; // 減光を掛ける状態（focusKeep あり = 選択中で有効）。フレーム冒頭で更新
 let histBinIds = null; // 年代ヒストグラムで強調中のノード id（Set）
 let frameNo = 0;       // 描画フレームの通し番号
 let simStarted = false;
@@ -2878,7 +2879,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
   } else {
     const candidates = [];
     for (const [id, o] of nodeObjs) {
-      if (!(o.appear > 0.01) || !(o.tag.opacity >= 0.05)) continue;
+      if (!(o.appear > 0.01) || !(o.tag.opacity >= LABEL_MIN_OPACITY)) continue;
       const { m, s, hNat, depth } = measure(id, o);
       // 描画されない深度は投影しない
       if (!(depth > camera.near && depth < camera.far)) continue;
@@ -2921,6 +2922,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
       .addScaledVector(_right, o.nudgeX * wpp)
       .addScaledVector(_up, -o.nudgeY * wpp);
     o.label.material.opacity = o.tag.opacity * rec.show;
+    if (focusActive) o.label.material.opacity *= o.tag.focus ?? 1;
     o.label.visible = true;
   }
   return pending > 0;
@@ -3003,7 +3005,7 @@ function keepAnimating() {
     introAnimating: introAnimating(),
     guideClockRunning: guideClockRunning(),
     epochPulsing: pulseNeedsFrame(epochPulse, reducedMotion),
-    focusFading: focusNeedsFrame(focusLevel, focusKeep !== null),
+    focusFading: focusActive && focusNeedsFrame(focusLevel, true),
     edgeFlowing: flowNeedsFrame(flowActiveEdges().length > 0, reducedMotion),
     bloomAnimating: bloomNeedsFrame(bloomState),
   });
@@ -3215,6 +3217,7 @@ frame = (rawDt, takeInvalidation) => {
     focusLevel = stepFocusLevel(focusLevel, realDt, { enabled, reduced: reducedMotion });
     if (focusLevel !== prevLevel || focusNeedsFrame(focusLevel, enabled)) { dirty = true; perf.count('dirty.focusDim'); }
   }
+  focusActive = focusKeep !== null;
   if (pulseNeedsFrame(epochPulse, reducedMotion)) { dirty = true; perf.count('dirty.epochPulse'); }
   // 開花は配置の確定と、凍結時の fit アニメ終了の両方を待って始める
   if (bloomState.phase === 'waiting' && frozenOnce && camAnim?.type !== 'settle') {
@@ -3413,18 +3416,16 @@ frame = (rawDt, takeInvalidation) => {
         const hovered = !ov && id === hoveredId;
         const searchHit = !ov && o.searchHit;
         const dim = ov ? ov.dim : o.dim;
-        // フォーカス減光は係数として掛ける。エポックの減光・脈動・ラベルの次数や強調とは積で合成する
-        const focus = focusFactor(focusKeep, id, focusLevel);
         const boost = ov ? ov.boost : selected ? SELECTED_BOOST : (isIntroHighlight ? 1 + 0.25 * introPulse : 1);
         const scaleCurve = reducedMotion ? 1 : easeOutBack(Math.min(o.appear, 1));
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve * boost, 0.0001));
-        o.mesh.material.opacity = o.appear * dim * bloom * focus;
+        o.mesh.material.opacity = o.appear * dim * bloom;
         o.mesh.material.emissiveIntensity = ov ? 0.22 * ov.gain : selected
           ? 0.75
           : (isIntroHighlight ? 0.22 + 0.58 * introPulse : 0.22);
         if (o.glow) {
           o.glow.material.opacity = (isIntroHighlight ? 0.5 + 0.35 * introPulse : 0.5)
-            * o.appear * dim * glowQuality * (ov?.gain ?? 1) * bloom * focus;
+            * o.appear * dim * glowQuality * (ov?.gain ?? 1) * bloom;
         }
         const baseEmph = ov ? ov.emphasis : labelEmphasis({ hovered, selected, searchHit, spawnLeft: o.spawnLeft });
         const emph = isIntroHighlight ? Math.max(baseEmph, introPulse) : baseEmph;
@@ -3439,9 +3440,18 @@ frame = (rawDt, takeInvalidation) => {
             // エポック表示中の減光（0.35）はノードと辺だけに掛け、ラベルには掛けない。
             // ガイドのフォーカス表示がラベルを減光しないのと同じ規則（文字は読めるままにする）
             dim: ov ? 1 : dim, appear: o.appear, emphasis: emph,
-          }) * bloom * focus,
+          }) * bloom,
           tier,
         };
+        // フォーカス減光は係数として後から掛ける（エポックの減光・脈動・ラベルの次数や強調とは積で合成）。
+        // ラベルの候補判定（tag.opacity）には含めない: 減光で下限を割って候補から外れると、解除後にフェードインしてしまう。
+        // 未選択のときはこの分岐に入らず、ノードごとの追加処理は無い
+        if (focusActive) {
+          const focus = focusFactor(focusKeep, id, focusLevel);
+          o.tag.focus = focus;
+          o.mesh.material.opacity *= focus;
+          if (o.glow) o.glow.material.opacity *= focus;
+        }
         o.label.material.depthTest = !(hovered || selected || searchHit || (isIntroHighlight && introPulse > 0.3));
         o.label.renderOrder = hovered || selected ? 2 : (searchHit || isIntroHighlight ? 1 : 0);
       } else {
