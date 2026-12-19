@@ -3042,7 +3042,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
 }
 
 // 辺1本の不透明度（細線・太線）。dim の振り分けは edgeAlphas に任せる
-function edgeAlphaOf(rec, edgeMode, dim, activeCur, passedPairs) {
+function edgeAlphaOf(rec, edgeMode, dim, activeCur, passedPairs, pulse = 1) {
   const e = rec.edge;
   const focus = edgeMode === 'focus';
   return (edgeAlphas({
@@ -3050,6 +3050,7 @@ function edgeAlphaOf(rec, edgeMode, dim, activeCur, passedPairs) {
     opacity: EDGE_STYLES[rec.type].opacity,
     appear: rec.appear,
     dim,
+    pulse,
     normalScale: EDGE_NORMAL_ALPHA_SCALE,
     active: focus && ((e.s === activeCur.idA && e.t === activeCur.idB)
       || (e.s === activeCur.idB && e.t === activeCur.idA)),
@@ -3557,7 +3558,7 @@ frame = (rawDt, takeInvalidation) => {
         const scaleCurve = reducedMotion ? 1 : easeOutBack(Math.min(o.appear, 1));
         o.mesh.scale.setScalar(Math.max(o.baseR * scaleCurve * boost, 0.0001));
         o.mesh.material.opacity = o.appear * dim * bloom;
-        o.mesh.material.emissiveIntensity = ov ? 0.22 * ov.gain : selected
+        o.mesh.material.emissiveIntensity = ov ? ov.emissive : selected
           ? 0.75
           : (isIntroHighlight ? 0.22 + 0.58 * introPulse : 0.22);
         if (o.glow) {
@@ -3637,8 +3638,9 @@ frame = (rawDt, takeInvalidation) => {
         edgeAlphaOf(rec, edgeMode, LINEAGE_EDGE_DIM, activeCur, passedPairs))
       : null;
     rec.lineageAlpha = lineageAlpha;
+    const eo = edgeOverride(epochPulse, e.s, e.t, reducedMotion);
     edgeBatches.get(rec.type).setAlpha(rec.slot, lineageAlpha
-      ?? edgeAlphaOf(rec, edgeMode, edgeOverride(epochPulse, e.s, e.t)?.dim ?? rec.dim, activeCur, passedPairs));
+      ?? edgeAlphaOf(rec, edgeMode, eo?.dim ?? rec.dim, activeCur, passedPairs, eo?.pulse ?? 1));
   }
   for (const batch of edgeBatches.values()) batch.flushAlphas();
   updateEdgeFlow(flowing, realDt);

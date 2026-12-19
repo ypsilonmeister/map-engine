@@ -79,3 +79,12 @@ test('app.js は config の倍率を edgeAlphas に渡す', () => {
   assert.equal(calls.length, 1);
   assert.match(calls[0], /\bnormalScale: EDGE_NORMAL_ALPHA_SCALE,/);
 });
+
+test('edgeAlphas は pulse 倍率を base の不透明度へ掛け、1 で頭打ちにする', () => {
+  const base = edgeAlphas({ mode: 'normal', opacity: 0.8, appear: 1 });
+  const pulsed = edgeAlphas({ mode: 'normal', opacity: 0.8, appear: 1, pulse: 1.6 });
+  assert.ok(pulsed.base > base.base);
+  assert.equal(pulsed.base, Math.min(0.8 * EDGE_NORMAL_ALPHA_SCALE_DEFAULT * 1.6, 1));
+  assert.equal(edgeAlphas({ mode: 'normal', opacity: 0.8, appear: 1, pulse: 3 }).base, 1);
+  assert.equal(edgeAlphas({ mode: 'focus', opacity: 0.8, appear: 1, pulse: 1.6 }).base, 0.035);
+});

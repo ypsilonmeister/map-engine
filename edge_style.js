@@ -17,7 +17,7 @@ export function resolveNormalAlphaScale(configured) {
  * mode: 'normal' | 'overview'（ガイド全景） | 'focus'（ガイド焦点）
  */
 export function edgeAlphas({ mode, opacity, appear, dim = 1, active = false, passed = false,
-  normalScale = EDGE_NORMAL_ALPHA_SCALE_DEFAULT }) {
+  normalScale = EDGE_NORMAL_ALPHA_SCALE_DEFAULT, pulse = 1 }) {
   if (!(appear > 0.01)) return { base: 0, emphasis: 0 };
   if (mode === 'focus') {
     return { base: active ? 0 : (passed ? 0.3 : 0.035) * appear, emphasis: 0 };
@@ -25,7 +25,7 @@ export function edgeAlphas({ mode, opacity, appear, dim = 1, active = false, pas
   const d = mode === 'overview' ? 1 : dim;
   if (d > 1) return { base: 0, emphasis: Math.min(opacity * appear * d, 1) };
   const s = mode === 'normal' ? normalScale : 1;
-  return { base: Math.min(opacity * s * appear * d, 1), emphasis: 0 };
+  return { base: Math.min(opacity * s * appear * d * pulse, 1), emphasis: 0 };
 }
 
 function replaceMarker(src, marker, replacement) {
