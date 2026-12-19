@@ -106,6 +106,32 @@ export function layoutLabels(candidates, {
   return { shown, placed, cellVisits };
 }
 
+/**
+ * 選択解除の最初のフレームを検出し、選択前に表示していた集合を覚える。
+ * 選択中は階層（選択・近傍）が変わって表示集合から外れるラベルがあり、そのまま解除すると
+ * show が 0 から増える。解除フレームでは選択前の集合を wasShown とし、配置後に finish() で確定する。
+ */
+export function createReleaseMemory() {
+  let pre = new Set();
+  let wasFocus = false;
+  return {
+    frame(store, focusing) {
+      const released = wasFocus && !focusing;
+      // 集合の保存は選択開始の初回だけ。frame() は配置の前に呼ばれるため、この時点の
+      // store.active は選択直前の表示集合を保持している。未選択が続く間はコピーしない。
+      if (focusing && !wasFocus) {
+        pre = new Set();
+        for (const [id, r] of store.active) if (r.target === 1) pre.add(id);
+      }
+      wasFocus = focusing;
+      return {
+        released,
+        wasShown: id => (released ? pre.has(id) : store.active.get(id)?.target === 1),
+      };
+    },
+  };
+}
+
 /** フェードの1ステップ。差が 0.005 未満になったら目標値に固定する。 */
 export function stepLabelShow(show, target, dt, reduced = false) {
   if (reduced) return target;

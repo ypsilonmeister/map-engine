@@ -11,6 +11,9 @@ export const LABEL = {
   spawnFade: 0.8,   // そのうち末尾で平常値へ戻す秒数
 };
 
+/** これ未満のラベルは表示候補にしない（減光前の値で判定する） */
+export const LABEL_MIN_OPACITY = 0.05;
+
 const clamp01 = x => Math.min(Math.max(x, 0), 1);
 
 export function isMajor(deg, group) {

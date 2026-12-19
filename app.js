@@ -3,11 +3,11 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
-import { LABEL, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
+import { LABEL, LABEL_MIN_OPACITY, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
 import { GROUP_COLORS, EDGE_STYLES, THEME, hexColor, applyPalette, applyTheme } from './map_style.js';
 import { createEdgeBatch } from './edge_batch.js';
 import { edgeAlphas, EDGE_WIDTH_DEFAULT, resolveNormalAlphaScale } from './edge_style.js';
-import { layoutLabels, createLabelStore, labelScale, labelTier, forcesSearchHits, TIER } from './label_layout.js';
+import { layoutLabels, createLabelStore, labelScale, labelTier, createReleaseMemory, forcesSearchHits, TIER } from './label_layout.js';
 import * as CONFIG from '../config.js';
 import { presentGroups, spiralPoints } from './layout.js';
 import { resolveStartStory, resolveIntroHighlight } from './start_config.js';
@@ -30,6 +30,7 @@ import { epochCameraGoal, shouldMoveCamera, isCenterOffscreen, shouldRefitEpoch,
 import {
   reducePulse, advancePulse, pulseGain, pulseNeedsFrame, nodeOverride, edgeOverride,
 } from './epoch_pulse.js';
+import { focusEnabled, focusKeepSet, stepFocusLevel, focusNeedsFrame, focusFactor } from './focus_dim.js';
 import {
   BLOOM, bloomSchedule, initBloom, reduceBloom, leftWaiting, bloomAlpha, bloomNeedsFrame, bloomStorageKey,
 } from './bloom.js';
@@ -614,6 +615,15 @@ const playIconEl = playBtn.querySelector('.play-icon');
 const playTextEl = playBtn.querySelector('.play-text');
 let playing = false;
 let selectedId = null;
+// フォーカス減光（#18）。未選択のときは focusKeep === null / focusLevel === 0 で、毎フレームの処理を持たない。
+// 系譜の道（#10）の表示中は系譜が優先されるので、#10 の実装時はここだけ書き換える
+function lineageActive() { return false; }
+function focusIsEnabled() {
+  return focusEnabled({ selectedId, guideActive: guideState.active, lineageActive: lineageActive() });
+}
+let focusKeep = null;  // 近傍に残すノード id の Set（無効なら null）
+let focusLevel = 0;    // 減光の度合い 0..1
+let focusActive = false; // 減光を掛ける状態（focusKeep あり = 選択中で有効）。フレーム冒頭で更新
 let histBinIds = null; // 年代ヒストグラムで強調中のノード id（Set）
 let frameNo = 0;       // 描画フレームの通し番号
 let simStarted = false;
@@ -689,11 +699,13 @@ function applyTime({ suppressSpawn = false } = {}) {
     const hit = !q || nodeText(lang, n).name.toLowerCase().includes(q) || n.id.toLowerCase().includes(q);
     o.searchHit = q !== '' && hit;
     let dim = hit ? 1 : 0.18;
-    if (nbrs) dim = nbrs.has(n.id) ? 1 : 0.1;
+    // 選択中の近傍外の減光は focus_dim.js の係数が担う（ここで掛けると二重になる）
+    if (nbrs) dim = 1;
     else if (histBinIds) dim = histBinIds.has(n.id) ? 1 : 0.18;
     o.dim = dim;
   }
   for (const n of data.nodes) nodeObjs.get(n.id).neighbor = Boolean(nbrs?.has(n.id));
+  focusKeep = focusKeepSet(selectedId, data.edges, focusIsEnabled());
   for (const rec of edgeObjs) {
     const e = rec.edge;
     rec.timeVisible = edgeVisible(e);
@@ -2834,6 +2846,7 @@ const _up = new THREE.Vector3();
 const _labelPos = new THREE.Vector3();
 const _tmp = new THREE.Vector3();
 let dotsWereVisible = false;
+const releaseMemory = createReleaseMemory();
 
 // 表示するラベルを決めて状態を合わせ、スプライトへ反映する。フェードが未達なら true
 function updateLabels(focus, activeCur, W, H, dt) {
@@ -2865,9 +2878,10 @@ function updateLabels(focus, activeCur, W, H, dt) {
     for (const { id } of entries) Object.assign(nodeObjs.get(id), { nudgeX: 0, nudgeY: 0 });
     labelRects = new Map();
   } else {
+    const mem = releaseMemory.frame(labelStore, focusActive || selectedId !== null);
     const candidates = [];
     for (const [id, o] of nodeObjs) {
-      if (!(o.appear > 0.01) || !(o.tag.opacity >= 0.05)) continue;
+      if (!(o.appear > 0.01) || !(o.tag.opacity >= LABEL_MIN_OPACITY)) continue;
       const { m, s, hNat, depth } = measure(id, o);
       // 描画されない深度は投影しない
       if (!(depth > camera.near && depth < camera.far)) continue;
@@ -2878,7 +2892,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
       candidates.push({
         id, x: center.x, y: center.y, halfW: m.w * px / 2, halfH: m.h * px / 2,
         hNat, depth, tier: o.tag.tier, degree: o.deg,
-        wasShown: labelStore.active.get(id)?.target === 1,
+        wasShown: mem.wasShown(id),
       });
     }
     const { shown, placed } = layoutLabels(candidates, {
@@ -2893,7 +2907,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
     }
     labelRects = placed;
     labelStore.reconcile(shown);
-    if (epochLabelSnap || bloomSnap) {
+    if (epochLabelSnap || bloomSnap || mem.released) {
       labelStore.finish();
       epochLabelSnap = false;
       bloomSnap = false;
@@ -2910,6 +2924,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
       .addScaledVector(_right, o.nudgeX * wpp)
       .addScaledVector(_up, -o.nudgeY * wpp);
     o.label.material.opacity = o.tag.opacity * rec.show;
+    if (focusActive) o.label.material.opacity *= o.tag.focus ?? 1;
     o.label.visible = true;
   }
   return pending > 0;
@@ -2964,7 +2979,7 @@ function flowActiveEdges() {
   return flowEdges(edgeObjs, {
     selectedId, degree, reduced: reducedMotion, guideActive: guideState.active,
     epochActive: epochPulse !== null,
-    lineageActive: false, // 系譜の道（#10）の表示中はここを true にする
+    lineageActive: lineageActive(),
   });
 }
 // 次の描画の内容を決める。流す辺が無ければ隠す
@@ -2992,6 +3007,7 @@ function keepAnimating() {
     introAnimating: introAnimating(),
     guideClockRunning: guideClockRunning(),
     epochPulsing: pulseNeedsFrame(epochPulse, reducedMotion),
+    focusFading: focusActive && focusNeedsFrame(focusLevel, true),
     edgeFlowing: flowNeedsFrame(flowActiveEdges().length > 0, reducedMotion),
     bloomAnimating: bloomNeedsFrame(bloomState),
   });
@@ -3196,6 +3212,14 @@ frame = (rawDt, takeInvalidation) => {
   if (takeInvalidation()) { dirty = true; perf.count('dirty.invalidate'); }
   if (appearPending) { dirty = true; perf.count('dirty.appear'); }
   epochPulse = advancePulse(epochPulse, realDt);
+  if (selectedId !== null || focusLevel !== 0) {
+    const enabled = focusIsEnabled();
+    if (!enabled) focusKeep = null;
+    const prevLevel = focusLevel;
+    focusLevel = stepFocusLevel(focusLevel, realDt, { enabled, reduced: reducedMotion });
+    if (focusLevel !== prevLevel || focusNeedsFrame(focusLevel, enabled)) { dirty = true; perf.count('dirty.focusDim'); }
+  }
+  focusActive = focusKeep !== null;
   if (pulseNeedsFrame(epochPulse, reducedMotion)) { dirty = true; perf.count('dirty.epochPulse'); }
   // 開花は配置の確定と、凍結時の fit アニメ終了の両方を待って始める
   if (bloomState.phase === 'waiting' && frozenOnce && camAnim?.type !== 'settle') {
@@ -3421,6 +3445,15 @@ frame = (rawDt, takeInvalidation) => {
           }) * bloom,
           tier,
         };
+        // フォーカス減光は係数として後から掛ける（エポックの減光・脈動・ラベルの次数や強調とは積で合成）。
+        // ラベルの候補判定（tag.opacity）には含めない: 減光で下限を割って候補から外れると、解除後にフェードインしてしまう。
+        // 未選択のときはこの分岐に入らず、ノードごとの追加処理は無い
+        if (focusActive) {
+          const focus = focusFactor(focusKeep, id, focusLevel);
+          o.tag.focus = focus;
+          o.mesh.material.opacity *= focus;
+          if (o.glow) o.glow.material.opacity *= focus;
+        }
         o.label.material.depthTest = !(hovered || selected || searchHit || (isIntroHighlight && introPulse > 0.3));
         o.label.renderOrder = hovered || selected ? 2 : (searchHit || isIntroHighlight ? 1 : 0);
       } else {
