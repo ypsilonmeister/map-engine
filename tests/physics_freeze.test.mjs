@@ -65,7 +65,7 @@ test('updateCalm: NaN 速度は静止とみなさない', () => {
 
 test('needsAnotherFrame: どれか1つでも続いていれば継続、全部止まれば休止', () => {
   assert.equal(needsAnotherFrame({}), false);
-  for (const k of ['physicsRunning', 'cameraAnimating', 'autoRotating', 'appearPending', 'introAnimating', 'guideClockRunning', 'epochPulsing', 'bloomAnimating', 'edgeFlowing', 'focusFading']) {
+  for (const k of ['physicsRunning', 'cameraAnimating', 'autoRotating', 'appearPending', 'introAnimating', 'guideClockRunning', 'epochPulsing', 'bloomAnimating', 'edgeFlowing', 'focusFading', 'lineageAnimating']) {
     assert.equal(needsAnotherFrame({ [k]: true }), true, k);
   }
 });

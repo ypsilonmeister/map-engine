@@ -7,7 +7,11 @@ import { LABEL, LABEL_MIN_OPACITY, isMajor, labelEmphasis, labelOpacity } from '
 import { GROUP_COLORS, EDGE_STYLES, THEME, hexColor, applyPalette, applyTheme } from './map_style.js';
 import { createEdgeBatch } from './edge_batch.js';
 import { edgeAlphas, EDGE_WIDTH_DEFAULT, resolveNormalAlphaScale } from './edge_style.js';
-import { layoutLabels, createLabelStore, labelScale, labelTier, createReleaseMemory, forcesSearchHits, TIER } from './label_layout.js';
+import { layoutLabels, createLabelStore, labelScale, labelTier, createReleaseMemory, createLineageLabelMemory, forcesSearchHits, TIER } from './label_layout.js';
+import {
+  resolveLineageTypes, hasLineageEdge, lineagePaths, createLineageView, rebuildLineageView, advanceLineage,
+  lineageNeedsFrame, lineageNodeFactor, lineageLevel, lineageEdgeAlphas, LINEAGE_EDGE_DIM, LINEAGE_EDGE_EMPHASIS_DIM, LINEAGE_STRINGS,
+} from './lineage.js';
 import * as CONFIG from '../config.js';
 import { presentGroups, spiralPoints } from './layout.js';
 import { resolveStartStory, resolveIntroHighlight } from './start_config.js';
@@ -616,8 +620,15 @@ const playTextEl = playBtn.querySelector('.play-text');
 let playing = false;
 let selectedId = null;
 // フォーカス減光（#18）。未選択のときは focusKeep === null / focusLevel === 0 で、毎フレームの処理を持たない。
-// 系譜の道（#10）の表示中は系譜が優先されるので、#10 の実装時はここだけ書き換える
-function lineageActive() { return false; }
+// 系譜の道（#10）の表示中は系譜が優先される（減光と光点フローは lineageActive() で止まる）
+let lineageOn = false;        // トグルの状態
+let lineageView = null;       // 抽出結果と表示開始からの経過秒（表示していなければ null）
+let lineageLabelSnap = false; // 選択を残す解除の最初の配置でラベルをフェードさせない
+const lineageLabelMemory = createLineageLabelMemory();
+const lineageResolved = resolveLineageTypes(CONFIG.LINEAGE_TYPES, EDGE_STYLES);
+for (const w of lineageResolved.warnings) console.warn(w);
+const lineageTypes = new URLSearchParams(location.search).get('lineage') === 'off' ? null : lineageResolved.types;
+function lineageActive() { return lineageView !== null; }
 function focusIsEnabled() {
   return focusEnabled({ selectedId, guideActive: guideState.active, lineageActive: lineageActive() });
 }
@@ -704,15 +715,31 @@ function applyTime({ suppressSpawn = false } = {}) {
     else if (histBinIds) dim = histBinIds.has(n.id) ? 1 : 0.18;
     o.dim = dim;
   }
-  for (const n of data.nodes) nodeObjs.get(n.id).neighbor = Boolean(nbrs?.has(n.id));
+  for (const rec of edgeObjs) rec.timeVisible = edgeVisible(rec.edge);
+  // 系譜の集合だけをここで決める。経過秒で変わる値は描画ループで毎フレーム求める
+  if (lineageOn && selectedId !== null && lineageTypes) {
+    const result = lineagePaths(selectedId, edgeObjs.filter(r => r.timeVisible).map(r => r.edge), lineageTypes,
+      { degree: id => degree.get(id) ?? 0 });
+    lineageView = lineageView ? rebuildLineageView(lineageView, result) : createLineageView(result, reducedMotion);
+  } else {
+    lineageView = null;
+  }
+  for (const n of data.nodes) {
+    const id = n.id;
+    nodeObjs.get(id).neighbor = lineageView ? lineageView.result.nodes.has(id) : Boolean(nbrs?.has(id));
+  }
   focusKeep = focusKeepSet(selectedId, data.edges, focusIsEnabled());
   for (const rec of edgeObjs) {
     const e = rec.edge;
-    rec.timeVisible = edgeVisible(e);
     let dim = 1;
-    if (selectedId) dim = (e.s === selectedId || e.t === selectedId) ? 1.5 : 0.06;
+    rec.lineage = false;
+    if (lineageView) {
+      dim = LINEAGE_EDGE_DIM;
+      rec.lineage = lineageView.result.edges.has(e);
+    } else if (selectedId) dim = (e.s === selectedId || e.t === selectedId) ? 1.5 : 0.06;
     rec.dim = dim;
   }
+  syncLineageBtn();
   const labelText = timeLabelText(currentYear(), lang);
   timeLabel.textContent = labelText;
   slider.setAttribute('aria-valuetext', labelText);
@@ -723,6 +750,42 @@ function applyTime({ suppressSpawn = false } = {}) {
   if (visibilityChanged) fitCheckPending = true;
   simStarted = true;
   invalidate();
+}
+
+// ---- 系譜の道（#10）: 開始・解除 ----
+function lineageButtonShown(id) {
+  return lineageTypes !== null && !guideState.active && epochPulse === null
+    && hasLineageEdge(id, data.edges, lineageTypes);
+}
+function syncLineageBtn() {
+  const btn = document.getElementById('lineageBtn');
+  if (btn) btn.setAttribute('aria-pressed', String(lineageView !== null));
+}
+function startLineage() {
+  if (lineageOn || selectedId === null || !lineageButtonShown(selectedId)) return;
+  clearHistHighlight();
+  lineageLabelMemory.enter(labelStore, selectedId); // 系譜の階層が反映される前の表示集合
+  lineageOn = true;
+  lineageView = null;
+  applyTime({ suppressSpawn: true });
+}
+// snap: 選択を残す解除（ボタン・Esc）。近傍ハイライトとラベルを1フレーム目から確定させる
+function endLineage({ snap = false, apply = true } = {}) {
+  if (!lineageOn && lineageView === null) return;
+  lineageOn = false;
+  lineageView = null;
+  if (snap && selectedId !== null) {
+    focusLevel = 1;
+    lineageLabelSnap = true;
+  } else {
+    lineageLabelSnap = false;
+    lineageLabelMemory.clear();
+  }
+  if (apply) applyTime({ suppressSpawn: true });
+}
+function toggleLineage() {
+  if (lineageOn) endLineage({ snap: true });
+  else startLineage();
 }
 
 // ---- 導入演出: 年代順の開花（ノードの不透明度だけを掛ける） ----
@@ -826,6 +889,7 @@ epochEvents.on(ev => {
     degree: id => nodeObjs.get(id).deg,
   });
   epochLabelSnap = true;
+  if (epochPulse !== null && lineageOn) endLineage();
   invalidate();
 });
 let epochCard = null;
@@ -1427,6 +1491,7 @@ function jumpToBin(k) {
     setPlayYear(Number(slider.max));
     jump.restoredYear = true;
   }
+  endLineage({ apply: false });
   histBinIds = new Set(bin.ids);
   histSelected = k;
   applyTime({ suppressSpawn: true });
@@ -1711,6 +1776,7 @@ function startGuide(storyId, triggerEl) {
     epochDialog.close();
   }
   clearHistHighlight();
+  endLineage();
 
   if (!guideState.active) {
     // 復元移動中に再開された場合は、復元を即座に完了させてから保存する
@@ -1880,6 +1946,13 @@ guidePrev.addEventListener('click', onGuidePrev);
 guidePause.addEventListener('click', onGuideTogglePause);
 guideNext.addEventListener('click', onGuideNext);
 guideExit.addEventListener('click', exitGuide);
+
+// 系譜の表示中だけ Esc で解除する（エポックのダイアログ・年代ヒストグラムの Esc とは表示が排他）
+window.addEventListener('keydown', ev => {
+  if (ev.key !== 'Escape' || lineageView === null || guideState.active) return;
+  ev.preventDefault();
+  endLineage({ snap: true });
+});
 
 // キーボード操作（ガイド中のみ）
 window.addEventListener('keydown', ev => {
@@ -2131,10 +2204,12 @@ function renderDetail(n) {
     ${nt.nobel ? `<p class="nobel">🏅 ${escHtml(nt.nobel)}</p>` : ''}
     <p>${escHtml(t(lang, 'detailFieldLine', nt.field, groupDisplayName(lang, n.group)))}<br>
     ${escHtml(t(lang, 'detailYearLine', yearLabel, conf))}<br>${nt.source ? escHtml(t(lang, 'detailSourceLine', nt.source, n.id)) : `ID: ${escHtml(n.id)}`}</p>
+    ${lineageButtonShown(n.id) ? `<button type="button" id="lineageBtn" aria-pressed="${lineageView !== null}">${escHtml(tOr(lang, 'lineageBtn', LINEAGE_STRINGS[lang].lineageBtn))}</button>` : ''}
     <p>${escHtml(t(lang, 'detailRelHeading', Boolean(rel)))}</p><ul>${rel}</ul>
     <div id="wikiSection" class="wiki"></div>`;
   detail.classList.add('open');
   document.getElementById('detailClose').addEventListener('click', clearSelection);
+  document.getElementById('lineageBtn')?.addEventListener('click', toggleLineage);
   setSheetStage(sheetStage);
 }
 function setSheetStage(next) {
@@ -2183,6 +2258,7 @@ detail.addEventListener('click', ev => {
   if (sheetGeom.shown && sheetGrip(ev.target)) moveSheet('tap');
 });
 function clearSelection() {
+  endLineage({ apply: false });
   selectedId = null;
   wikiSeq++;
   renderDetailDefault();
@@ -2200,6 +2276,16 @@ renderer.domElement.addEventListener('click', ev => {
 });
 function selectNode(n) {
   clearHistHighlight();
+  if (lineageOn) {
+    if (n.id !== selectedId) {
+      if (hasLineageEdge(n.id, data.edges, lineageTypes)) {
+        lineageLabelMemory.retarget(n.id);
+        lineageView = null; // 新しい描き出し
+      } else {
+        endLineage({ apply: false });
+      }
+    }
+  }
   selectedId = n.id;
   sheetStage = 'peek';
   sheetManual = false;
@@ -2702,6 +2788,27 @@ if (engineDebug) {
       const edges = [...new Set(flowOwners.slice(0, flowCount))].map(o => ({ ...o }));
       return { active: flowCount > 0, count: flowCount, edges, particles };
     },
+    lineage() {
+      if (lineageView === null) return null;
+      const v = lineageView;
+      const levels = [];
+      for (let d = 0; d <= v.result.maxDepth; d++) levels.push(lineageLevel(d, v.elapsed, v.reduced));
+      return {
+        nodes: Object.fromEntries(v.result.nodes),
+        edges: edgeObjs.filter(r => r.lineage).map(r => ({
+          s: r.edge.s, t: r.edge.t, depth: v.result.edgeDepth.get(r.edge),
+          ...r.lineageAlpha, // 直近の描画で setAlpha に渡した値
+        })),
+        elapsed: v.elapsed, duration: v.duration, levels, truncated: v.result.truncated,
+        nodeFactors: Object.fromEntries([...v.result.nodes.keys()].map(id => [id, lineageNodeFactor(v, id)])),
+      };
+    },
+    setLineage(on) {
+      if (on) startLineage();
+      else if (lineageOn) endLineage({ snap: true });
+    },
+    focusLevel() { return focusLevel; },
+    frameNo() { return frameNo; },
     select(id) {
       const n = byId.get(id);
       if (n && !guideState.active) selectNode(n);
@@ -2879,6 +2986,9 @@ function updateLabels(focus, activeCur, W, H, dt) {
     labelRects = new Map();
   } else {
     const mem = releaseMemory.frame(labelStore, focusActive || selectedId !== null);
+    // 選択を残す系譜の解除フレームだけ、系譜に入る直前の表示集合を前回表示として使う
+    const lsnap = lineageLabelSnap && !mem.released && selectedId !== null;
+    const pre = lsnap ? lineageLabelMemory.release(selectedId) : null;
     const candidates = [];
     for (const [id, o] of nodeObjs) {
       if (!(o.appear > 0.01) || !(o.tag.opacity >= LABEL_MIN_OPACITY)) continue;
@@ -2892,7 +3002,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
       candidates.push({
         id, x: center.x, y: center.y, halfW: m.w * px / 2, halfH: m.h * px / 2,
         hNat, depth, tier: o.tag.tier, degree: o.deg,
-        wasShown: mem.wasShown(id),
+        wasShown: lsnap ? pre.has(id) : mem.wasShown(id),
       });
     }
     const { shown, placed } = layoutLabels(candidates, {
@@ -2907,11 +3017,12 @@ function updateLabels(focus, activeCur, W, H, dt) {
     }
     labelRects = placed;
     labelStore.reconcile(shown);
-    if (epochLabelSnap || bloomSnap || mem.released) {
+    if (epochLabelSnap || bloomSnap || mem.released || lsnap) {
       labelStore.finish();
       epochLabelSnap = false;
       bloomSnap = false;
     }
+    lineageLabelSnap = false;
     pending = labelStore.step(dt, reducedMotion);
   }
 
@@ -2924,10 +3035,26 @@ function updateLabels(focus, activeCur, W, H, dt) {
       .addScaledVector(_right, o.nudgeX * wpp)
       .addScaledVector(_up, -o.nudgeY * wpp);
     o.label.material.opacity = o.tag.opacity * rec.show;
-    if (focusActive) o.label.material.opacity *= o.tag.focus ?? 1;
+    if (focusActive || lineageView !== null) o.label.material.opacity *= o.tag.focus ?? 1;
     o.label.visible = true;
   }
   return pending > 0;
+}
+
+// 辺1本の不透明度（細線・太線）。dim の振り分けは edgeAlphas に任せる
+function edgeAlphaOf(rec, edgeMode, dim, activeCur, passedPairs) {
+  const e = rec.edge;
+  const focus = edgeMode === 'focus';
+  return (edgeAlphas({
+    mode: edgeMode,
+    opacity: EDGE_STYLES[rec.type].opacity,
+    appear: rec.appear,
+    dim,
+    normalScale: EDGE_NORMAL_ALPHA_SCALE,
+    active: focus && ((e.s === activeCur.idA && e.t === activeCur.idB)
+      || (e.s === activeCur.idB && e.t === activeCur.idA)),
+    passed: focus && passedPairs.has(`${e.s}|${e.t}`),
+  }));
 }
 
 // ---- フレーム処理（オンデマンド描画） ----
@@ -3009,6 +3136,7 @@ function keepAnimating() {
     epochPulsing: pulseNeedsFrame(epochPulse, reducedMotion),
     focusFading: focusActive && focusNeedsFrame(focusLevel, true),
     edgeFlowing: flowNeedsFrame(flowActiveEdges().length > 0, reducedMotion),
+    lineageAnimating: lineageNeedsFrame(lineageView),
     bloomAnimating: bloomNeedsFrame(bloomState),
   });
 }
@@ -3231,6 +3359,13 @@ frame = (rawDt, takeInvalidation) => {
   if (flowNeedsFrame(flowing.length > 0, reducedMotion)) { dirty = true; perf.count('dirty.edgeFlow'); }
   // 止まった直後の1回は粒を消すために描く
   else if (flowCount > 0) dirty = true;
+  if (lineageView !== null) {
+    // 経過秒は実時間で進める（realDt は 0.25 秒で頭打ちなので、長いフレームの分を捨てて 2.5 秒を超える）。
+    // 休止・タブ復帰の初回は、スケジューラが dt = 0 を渡す
+    const adv = advanceLineage(lineageView, rawDt, reducedMotion);
+    lineageView = adv.view;
+    if (adv.draw) { dirty = true; perf.count('dirty.lineage'); }
+  }
   if (!dirty) return keepAnimating();
 
   // 5. ホバー判定（ガイド中は抑止）
@@ -3448,7 +3583,12 @@ frame = (rawDt, takeInvalidation) => {
         // フォーカス減光は係数として後から掛ける（エポックの減光・脈動・ラベルの次数や強調とは積で合成）。
         // ラベルの候補判定（tag.opacity）には含めない: 減光で下限を割って候補から外れると、解除後にフェードインしてしまう。
         // 未選択のときはこの分岐に入らず、ノードごとの追加処理は無い
-        if (focusActive) {
+        if (lineageView !== null) {
+          const f = lineageNodeFactor(lineageView, id);
+          o.tag.focus = f;
+          o.mesh.material.opacity *= f;
+          if (o.glow) o.glow.material.opacity *= f;
+        } else if (focusActive) {
           const focus = focusFactor(focusKeep, id, focusLevel);
           o.tag.focus = focus;
           o.mesh.material.opacity *= focus;
@@ -3490,17 +3630,15 @@ frame = (rawDt, takeInvalidation) => {
       if (Math.abs(target - rec.appear) < 0.005) rec.appear = target;
     }
     if (rec.appear !== target) pendingNext = true;
-    const focus = edgeMode === 'focus';
-    edgeBatches.get(rec.type).setAlpha(rec.slot, edgeAlphas({
-      mode: edgeMode,
-      opacity: EDGE_STYLES[rec.type].opacity,
-      appear: rec.appear,
-      dim: edgeOverride(epochPulse, e.s, e.t)?.dim ?? rec.dim,
-      normalScale: EDGE_NORMAL_ALPHA_SCALE,
-      active: focus && ((e.s === activeCur.idA && e.t === activeCur.idB)
-        || (e.s === activeCur.idB && e.t === activeCur.idA)),
-      passed: focus && passedPairs.has(`${e.s}|${e.t}`),
-    }));
+    // 系譜の辺は経過秒に応じて、太線の最終値と番が来る前の細線を混ぜる（edgeAlphas の dim 振り分けは通さない）
+    const lineageAlpha = rec.lineage && lineageView !== null && edgeMode === 'normal'
+      ? lineageEdgeAlphas(lineageView, e,
+        edgeAlphaOf(rec, edgeMode, LINEAGE_EDGE_EMPHASIS_DIM, activeCur, passedPairs),
+        edgeAlphaOf(rec, edgeMode, LINEAGE_EDGE_DIM, activeCur, passedPairs))
+      : null;
+    rec.lineageAlpha = lineageAlpha;
+    edgeBatches.get(rec.type).setAlpha(rec.slot, lineageAlpha
+      ?? edgeAlphaOf(rec, edgeMode, edgeOverride(epochPulse, e.s, e.t)?.dim ?? rec.dim, activeCur, passedPairs));
   }
   for (const batch of edgeBatches.values()) batch.flushAlphas();
   updateEdgeFlow(flowing, realDt);

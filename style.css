@@ -573,6 +573,22 @@ body.guide-active #detail { display: none; }
 }
 #detail .close-btn:hover { color: #fff; }
 #detail h2 { font-size: 15px; margin: 0 0 6px; }
+#detail #lineageBtn {
+  display: inline-block;
+  margin: 4px 0 8px;
+  padding: 6px 12px;
+  min-height: 44px;
+  border: 1px solid rgba(var(--accent-rgb), .55);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+#detail #lineageBtn:hover { background: rgba(var(--accent-rgb), .15); }
+#detail #lineageBtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #07101f; }
+#detail #lineageBtn:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 #detail .note { color: #9aa3bd; font-size: 12px; }
 #detail ul { padding-left: 16px; margin: 6px 0; }
 #detail li { margin: 3px 0; }

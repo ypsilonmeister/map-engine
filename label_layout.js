@@ -132,6 +132,33 @@ export function createReleaseMemory() {
   };
 }
 
+/**
+ * 系譜（#10）に選択を変えずに入る直前の表示集合を、選択ノードと組にして覚える。
+ * 系譜を Esc やボタンで解除して選択が残るとき、解除フレームの wasShown にこの集合を使うと、
+ * 系譜の前に読めた近傍ラベルが前回表示の加点つきで戻る。
+ */
+export function createLineageLabelMemory() {
+  let saved = null; // { id, set }
+  return {
+    enter(store, selectedId) {
+      const set = new Set();
+      for (const [id, r] of store.active) if (r.target === 1) set.add(id);
+      saved = { id: selectedId, set };
+    },
+    /** 系譜を表示したまま選択が移った。古い選択の集合は使わない */
+    retarget(selectedId) {
+      if (saved && saved.id !== selectedId) saved = null;
+    },
+    /** 選択を残す解除の最初の配置で一度だけ呼ぶ。記憶は消す */
+    release(selectedId) {
+      const set = saved && saved.id === selectedId ? saved.set : new Set();
+      saved = null;
+      return set;
+    },
+    clear() { saved = null; },
+  };
+}
+
 /** フェードの1ステップ。差が 0.005 未満になったら目標値に固定する。 */
 export function stepLabelShow(show, target, dt, reduced = false) {
   if (reduced) return target;

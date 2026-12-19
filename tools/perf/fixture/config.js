@@ -2,6 +2,7 @@
 export const PLAY_STEP = 25; // 3400年の幅に合わせた歩幅
 export const EDGE_DEFAULT = '系譜'; // 未知の種別の既定線種
 export const EDGE_DIMMED = '帰属'; // ガイド表示で文字色を落とす種別
+export const LINEAGE_TYPES = ['系譜', '師弟']; // 系譜の道（選択ノードの系譜を光で描く）
 
 export const GROUP_COLORS = {
   '理論': 0xf2e394,
