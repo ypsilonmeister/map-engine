@@ -147,3 +147,22 @@ test('選択で表示集合から外れたラベルも、解除の最初のフ�
   assert.equal(store.active.get('N002').show, 1);
   assert.equal(store.active.get('X').show, 1);
 });
+
+test('表示集合の保存は選択開始の初回だけ（未選択の間は store.active を走査しない）', () => {
+  let scans = 0;
+  class CountingMap extends Map {
+    [Symbol.iterator]() { scans++; return super[Symbol.iterator](); }
+  }
+  const store = createLabelStore({ create: id => ({ id }), dispose() {} });
+  store.active = new CountingMap(store.active);
+  const mem = createReleaseMemory();
+  // 未選択のまま何フレーム進んでも、集合のコピー（全件走査）は起きない
+  for (let i = 0; i < 10; i++) mem.frame(store, false);
+  assert.equal(scans, 0);
+  // 選択開始の初回に1回だけ走査して保存する
+  mem.frame(store, true);
+  assert.equal(scans, 1);
+  // 選択が続く間は再保存しない
+  for (let i = 0; i < 10; i++) mem.frame(store, true);
+  assert.equal(scans, 1);
+});

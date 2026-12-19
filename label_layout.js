@@ -117,11 +117,13 @@ export function createReleaseMemory() {
   return {
     frame(store, focusing) {
       const released = wasFocus && !focusing;
-      wasFocus = focusing;
-      if (!focusing && !released) {
+      // 集合の保存は選択開始の初回だけ。frame() は配置の前に呼ばれるため、この時点の
+      // store.active は選択直前の表示集合を保持している。未選択が続く間はコピーしない。
+      if (focusing && !wasFocus) {
         pre = new Set();
         for (const [id, r] of store.active) if (r.target === 1) pre.add(id);
       }
+      wasFocus = focusing;
       return {
         released,
         wasShown: id => (released ? pre.has(id) : store.active.get(id)?.target === 1),
