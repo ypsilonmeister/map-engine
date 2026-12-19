@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseNodeFragment, buildCrossMapUrl, resolveCrossMapLink, CROSS_MAP_STRINGS } from '../cross_map.js';
+import { parseNodeFragment, buildCrossMapUrl, resolveCrossMapLink, reduceFragment, CROSS_MAP_STRINGS } from '../cross_map.js';
 
 test('parseNodeFragment: 正常系', () => {
   assert.equal(parseNodeFragment('#node=LE_CORBUSIER'), 'LE_CORBUSIER');
@@ -39,4 +39,47 @@ test('resolveCrossMapLink: エントリ無し・不正は null', () => {
 test('文言: ja / en', () => {
   assert.equal(CROSS_MAP_STRINGS.ja.crossMapLink('X'), 'Xで見る →');
   assert.equal(CROSS_MAP_STRINGS.en.crossMapLink('X'), 'View in X →');
+});
+
+// ---- ガイド中のフラグメント変更（#59 レビュー項目2）----
+const IDS = new Set(['LE_CORBUSIER', 'BAUHAUS_STYLE']);
+function runFragmentScenario(steps) {
+  let state = { pending: false };
+  let selected = null;
+  let guideActive = false;
+  let hash = '';
+  for (const s of steps) {
+    let ev = null;
+    if (s.hash !== undefined) { hash = s.hash; ev = 'hash'; }
+    if (s.guide !== undefined) { guideActive = s.guide; if (!s.guide) ev = 'guide-exit'; }
+    if (!ev) continue;
+    const r = reduceFragment(state, { type: ev, hash, guideActive, has: id => IDS.has(id) });
+    state = r.state;
+    if (r.select !== null) selected = r.select;
+  }
+  return { selected, state };
+}
+test('reduceFragment: 通常時は追随する', () => {
+  assert.equal(runFragmentScenario([{ hash: '#node=LE_CORBUSIER' }, { hash: '#node=BAUHAUS_STYLE' }]).selected, 'BAUHAUS_STYLE');
+});
+test('reduceFragment: ガイド中の履歴移動は終了時に最新URLへ追随する（回帰）', () => {
+  const r = runFragmentScenario([
+    { hash: '#node=LE_CORBUSIER' }, { hash: '#node=BAUHAUS_STYLE' },
+    { guide: true }, { hash: '#node=LE_CORBUSIER' }, { guide: false },
+  ]);
+  assert.equal(r.selected, 'LE_CORBUSIER');
+  assert.equal(r.state.pending, false);
+});
+test('reduceFragment: ガイド中は選択しない / 変更が無ければ終了時も何もしない', () => {
+  const mid = reduceFragment({ pending: false }, { type: 'hash', hash: '#node=LE_CORBUSIER', guideActive: true, has: id => IDS.has(id) });
+  assert.equal(mid.select, null);
+  assert.equal(mid.state.pending, true);
+  const r = runFragmentScenario([{ hash: '#node=BAUHAUS_STYLE' }, { guide: true }, { guide: false }]);
+  assert.equal(r.selected, 'BAUHAUS_STYLE');
+});
+test('reduceFragment: ガイド中の無効な変更は保留せず、終了時に無効になっていれば選択しない', () => {
+  const a = runFragmentScenario([{ hash: '#node=BAUHAUS_STYLE' }, { guide: true }, { hash: '#node=NO_SUCH' }, { guide: false }]);
+  assert.equal(a.selected, 'BAUHAUS_STYLE');
+  const b = runFragmentScenario([{ hash: '#node=BAUHAUS_STYLE' }, { guide: true }, { hash: '#node=LE_CORBUSIER' }, { hash: '#node=NO_SUCH' }, { guide: false }]);
+  assert.equal(b.selected, 'BAUHAUS_STYLE');
 });

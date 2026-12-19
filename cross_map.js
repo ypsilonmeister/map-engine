@@ -40,3 +40,23 @@ export function resolveCrossMapLink(links, names, nodeId, lang) {
   const label = named && isNonEmptyString(named[lang]) ? named[lang] : entry.map;
   return { url: buildCrossMapUrl(entry.map, entry.node), label };
 }
+
+/**
+ * フラグメント追随の状態遷移（純関数）。ガイド中は選択を変えず、有効なIDへの変更があったことだけ保留し、
+ * ガイド終了時に最新のフラグメントを反映する。
+ * state: { pending: boolean }
+ * ev: { type: 'hash' | 'guide-exit', hash, guideActive, has(id) }
+ * 戻り値: { state, select: 選択すべきID | null }
+ */
+export function reduceFragment(state, ev) {
+  const id = parseNodeFragment(ev.hash);
+  const valid = id !== null && ev.has(id);
+  if (ev.type === 'hash') {
+    if (!valid) return { state, select: null };
+    if (ev.guideActive) return { state: { pending: true }, select: null };
+    return { state: { pending: false }, select: id };
+  }
+  // guide-exit: 保留があり、その時点のフラグメントが有効な場合だけ反映
+  if (ev.type === 'guide-exit' && state.pending) return { state: { pending: false }, select: valid ? id : null };
+  return { state, select: null };
+}
