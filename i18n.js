@@ -30,9 +30,11 @@ export function t(lang, key, ...args) {
 }
 
 // 地図の STRINGS にないエンジン追加の文言用。登録があればそちらを優先する。
-export function tOr(lang, key, fallback) {
+// 文言が関数のとき（fallback も同様）は args を渡して呼ぶ。
+export function tOr(lang, key, fallback, ...args) {
   assertLang(lang);
-  return Object.hasOwn(STRINGS[lang], key) ? t(lang, key) : fallback;
+  if (Object.hasOwn(STRINGS[lang], key)) return t(lang, key, ...args);
+  return typeof fallback === 'function' ? fallback(...args) : fallback;
 }
 
 export function typeLabel(lang, type) {

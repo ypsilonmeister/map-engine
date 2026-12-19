@@ -64,6 +64,7 @@ import {
   computeSheetOffsetY, followOffset, sheetTopInCanvas, fullSheetMaxHeight, nextSheetStage, SHEET_STRINGS,
 } from './sheet_offset.js';
 import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } from './quality_auto.js';
+import { CROSS_MAP_STRINGS, parseNodeFragment, resolveCrossMapLink } from './cross_map.js';
 import {
   STORAGE_KEY,
   t,
@@ -2185,6 +2186,13 @@ function pickNode(ev) {
     [...nodeObjs.values()].filter(o => o.appear > 0.3 && o.group.visible).map(o => o.mesh));
   return hits.length ? hits[0].object.userData.node : null;
 }
+// 地図間リンク（#59）。CROSS_MAP_LINKS / CROSS_MAP_NAMES は任意宣言。リンクが無いノードは空文字を返すだけ。
+function crossMapLinkHtml(id) {
+  const link = resolveCrossMapLink(CONFIG.CROSS_MAP_LINKS, CONFIG.CROSS_MAP_NAMES, id, lang);
+  if (!link) return '';
+  const text = tOr(lang, 'crossMapLink', CROSS_MAP_STRINGS[lang].crossMapLink, link.label);
+  return `<p class="cross-map-link"><a href="${escHtml(link.url)}">${escHtml(text)}</a></p>`;
+}
 function renderDetail(n) {
   const nt = nodeText(lang, n);
   const rel = data.edges.filter(e => e.s === n.id || e.t === n.id)
@@ -2204,6 +2212,7 @@ function renderDetail(n) {
     ${nt.nobel ? `<p class="nobel">🏅 ${escHtml(nt.nobel)}</p>` : ''}
     <p>${escHtml(t(lang, 'detailFieldLine', nt.field, groupDisplayName(lang, n.group)))}<br>
     ${escHtml(t(lang, 'detailYearLine', yearLabel, conf))}<br>${nt.source ? escHtml(t(lang, 'detailSourceLine', nt.source, n.id)) : `ID: ${escHtml(n.id)}`}</p>
+    ${crossMapLinkHtml(n.id)}
     ${lineageButtonShown(n.id) ? `<button type="button" id="lineageBtn" aria-pressed="${lineageView !== null}">${escHtml(tOr(lang, 'lineageBtn', LINEAGE_STRINGS[lang].lineageBtn))}</button>` : ''}
     <p>${escHtml(t(lang, 'detailRelHeading', Boolean(rel)))}</p><ul>${rel}</ul>
     <div id="wikiSection" class="wiki"></div>`;
@@ -2710,6 +2719,18 @@ function cancelDrag(ev) {
 window.addEventListener('pointercancel', cancelDrag);
 renderer.domElement.addEventListener('lostpointercapture', cancelDrag);
 window.addEventListener('blur', () => endDrag({ inertia: false }));
+
+// ---- 深リンク #node=<ID>（#59）。初回ロードと hashchange。不正・存在しない ID は何もしない ----
+function applyNodeFragment() {
+  const id = parseNodeFragment(location.hash);
+  const n = id === null ? null : byId.get(id);
+  if (!n || guideState.active) return;
+  dismissIntro();
+  if (n.year != null && n.year > currentYear()) setPlayYear(Number(slider.max));
+  selectNode(n);
+}
+window.addEventListener('hashchange', applyNodeFragment);
+applyNodeFragment();
 
 if (engineDebug) {
   window.__mapEngineDebug = Object.freeze({
