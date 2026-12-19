@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import {
   LINEAGE_MAX_DEPTH, LINEAGE_STEP_SEC, LINEAGE_FADE_SEC, LINEAGE_DIM_OPACITY,
@@ -203,6 +204,30 @@ test('15 静止した地図でも描き切って予約を止める', () => {
   assert.ok(drawn.length > 100);
 });
 
+test('15b 長いフレームがあっても締切の最初のフレームで全段が 1（6段）', () => {
+  const raf = fakeRaf();
+  const sch = createFrameScheduler(raf);
+  let view = createLineageView(lineagePaths('N0', chain6, TYPES), false);
+  let wall = 0; let t0 = null; let doneAt = null;
+  sch.setFrame((dt, take) => {
+    take();
+    if (t0 === null) t0 = wall;
+    view = advanceLineage(view, dt, false).view; // app.js は rawDt（上限なし）を渡す
+    if (doneAt === null && view.elapsed === view.duration) doneAt = (wall - t0) / 1000;
+    return needsAnotherFrame({ lineageAnimating: lineageNeedsFrame(view) });
+  });
+  sch.invalidate();
+  let n = 0;
+  while (raf.size && n++ < 1000) {
+    const ms = n === 3 ? 650 : 1000 / 60; // 途中で 650ms のフレーム落ち
+    wall += ms;
+    raf.flush(ms);
+  }
+  const d = lineageDuration(6);
+  assert.ok(doneAt >= d && doneAt < d + 0.66, `doneAt=${doneAt}`);
+  for (let k = 0; k <= 6; k++) assert.equal(lineageLevel(k, view.elapsed, false), 1);
+});
+
 test('16 reduced-motion は1フレームで完了', () => {
   const { drawn, sch } = runScheduler(true);
   assert.equal(drawn.length, 1);
@@ -291,4 +316,10 @@ test('19 系譜前の集合の記憶', () => {
   assert.equal(m.release('B').size, 0);
   m.enter(store, 'A'); m.clear();
   assert.equal(m.release('A').size, 0);
+});
+
+// app.js は DOM と three.js に依存して読み込めないため、配線はソースで確かめる。
+test('app.js は上限なしの経過秒を advanceLineage に渡す（realDt は 0.25 秒で頭打ち）', () => {
+  const src = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  assert.match(src, /advanceLineage\(lineageView, rawDt, reducedMotion\)/);
 });

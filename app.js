@@ -3360,7 +3360,9 @@ frame = (rawDt, takeInvalidation) => {
   // 止まった直後の1回は粒を消すために描く
   else if (flowCount > 0) dirty = true;
   if (lineageView !== null) {
-    const adv = advanceLineage(lineageView, realDt, reducedMotion);
+    // 経過秒は実時間で進める（realDt は 0.25 秒で頭打ちなので、長いフレームの分を捨てて 2.5 秒を超える）。
+    // 休止・タブ復帰の初回は、スケジューラが dt = 0 を渡す
+    const adv = advanceLineage(lineageView, rawDt, reducedMotion);
     lineageView = adv.view;
     if (adv.draw) { dirty = true; perf.count('dirty.lineage'); }
   }

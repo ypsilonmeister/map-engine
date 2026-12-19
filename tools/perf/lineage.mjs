@@ -112,6 +112,25 @@ for (const [w, h, dpr] of VIEWPORTS) {
   const c1 = (await page.evaluate(() => window.__mapPerf.snapshot())).counters?.['dirty.lineage'];
   report(c0 === c1, `${tag} 描ききった後に dirty.lineage が増えない`, { c0, c1 });
   if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `lineage-done-${tag}.png`) });
+  // 長いフレーム（650ms の主スレッド停止）があっても、実時間で duration + 余裕のうちに描ききる
+  {
+    await page.keyboard.press('Escape');
+    await sleep(300);
+    const wall = await page.evaluate(async () => {
+      const t0 = performance.now();
+      window.__mapEngineDebug.setLineage(true);
+      await new Promise(r => setTimeout(r, 100));
+      const stall = performance.now() + 650;
+      while (performance.now() < stall) { /* 主スレッドを止める */ }
+      for (;;) {
+        const l = window.__mapEngineDebug.lineage();
+        if (l && l.elapsed === l.duration) return { sec: (performance.now() - t0) / 1000, duration: l.duration };
+        if (performance.now() - t0 > 8000) return { sec: Infinity, duration: l?.duration };
+        await new Promise(r => setTimeout(r, 16));
+      }
+    });
+    report(wall.sec <= wall.duration + 0.6, `${tag} 長いフレームがあっても実時間で描ききる`, wall);
+  }
   // 3. 減光と光点フローが止まる
   const flow = await dbg(page, 'edgeFlow');
   report(flow.count === 0, `${tag} 光点フローが止まっている`);
