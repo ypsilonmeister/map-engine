@@ -118,6 +118,48 @@ def stamp_readme_stats(nodes, edges, path="README.md", today=None):
         f.write(stamped)
     return True
 
+def validate_graph(nodes, edges):
+    """グラフの整合性を検査する。(errors, warnings) を返す。
+
+    errors（ビルドを止める）: ノードID重複／端点欠落／自己ループ／重複エッジ（始点・終点・種別）
+    warnings（表示のみ）: 完全孤立ノード／時間矛盾（関係年 < min(両端の年)）
+    年が無いノード・エッジは時間矛盾の対象外。max 定義は制作開始年＜完成年などで誤検出するため使わない。
+    """
+    errors, warnings = [], []
+    seen = {}
+    for n in nodes:
+        seen[n["id"]] = seen.get(n["id"], 0) + 1
+    for nid, c in seen.items():
+        if c > 1:
+            errors.append(f"ノードID重複: {nid!r} が {c} 件")
+    by_id = {n["id"]: n for n in nodes}
+    triples = {}
+    connected = set()
+    for e in edges:
+        s, t, k = e["s"], e["t"], e["type"]
+        label = f"{s} -[{k}]-> {t}"
+        ok = True
+        for role, end in (("始点", s), ("終点", t)):
+            if end not in by_id:
+                errors.append(f"端点が存在しないエッジ: {label}（{role} {end!r} が nodes にない）")
+                ok = False
+        if s == t:
+            errors.append(f"自己ループ: {label}")
+        triples[(s, t, k)] = triples.get((s, t, k), 0) + 1
+        connected.update((s, t))
+        if not ok:
+            continue
+        ys = [by_id[x]["year"] for x in (s, t) if by_id[x]["year"] is not None]
+        if e["year"] is not None and ys and e["year"] < min(ys):
+            warnings.append(f"時間矛盾: {label} 関係年{e['year']} < 両端の古い方{min(ys)}")
+    for (s, t, k), c in triples.items():
+        if c > 1:
+            errors.append(f"重複エッジ: {s} -[{k}]-> {t} が {c} 件")
+    for n in nodes:
+        if n["id"] not in connected:
+            warnings.append(f"完全孤立ノード: {n['id']} ({n['name']})")
+    return errors, warnings
+
 def main():
     global STEP_RANK
     with open("nodes_merged.csv", encoding="utf-8") as f:
@@ -167,11 +209,18 @@ def main():
                 "source": publish_source(r["出所W番号"]),
                 "year": int(eyear) if eyear.lstrip("-").isdigit() else None,
                 "yearConf": (r.get("年確度（エッジ）") or "").strip(),
-                "step": max(by_id[s]["step"], by_id[t]["step"]),
             })
-    missing = [e for e in edges if e["s"] not in by_id or e["t"] not in by_id]
-    if missing:
-        print("端点が存在しないエッジ:", missing, file=sys.stderr); sys.exit(1)
+    # 整合性検査は step 計算より前（端点欠落を KeyError でなく専用メッセージにする）
+    errors, warnings = validate_graph(nodes, edges)
+    for w in warnings:
+        print(f"警告: {w}", file=sys.stderr)
+    if errors:
+        print(f"データ整合性エラー ({len(errors)}件):", file=sys.stderr)
+        for m in errors:
+            print(f"  - {m}", file=sys.stderr)
+        sys.exit(1)
+    for e in edges:
+        e["step"] = max(by_id[e["s"]]["step"], by_id[e["t"]]["step"])
     # 読者向けの文（説明・根拠・エポック）に作業台帳の W 番号が混入していたら止める
     prose_leaks = []
     for n in nodes:
