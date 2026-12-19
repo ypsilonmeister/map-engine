@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   EPOCH_PULSE, assertPulseConfig, relatedNodes, reducePulse, advancePulse, pulseGain,
-  pulseNeedsFrame, nodeOverride, edgeOverride,
+  pulseWave, pulseNeedsFrame, nodeOverride, edgeOverride,
 } from '../epoch_pulse.js';
 import { TIER, createLabelStore } from '../label_layout.js';
 import { needsAnotherFrame } from '../physics_freeze.js';
@@ -141,4 +141,44 @@ test('labelStore は finish() の直後に表示集合が目標どおりに確�
     store.finish();
     check(ids);
   }
+});
+
+test('主役は自発光と大きさが大きく脈動し、関係ノードは従来どおり控えめ', () => {
+  const peak = advancePulse(arrive('A'), EPOCH_PULSE.periodSec / 2);
+  const hero = nodeOverride(peak, 'A', opts);
+  assert.equal(hero.emissive, EPOCH_PULSE.heroEmissive);
+  assert.equal(hero.boost, 1 + EPOCH_PULSE.heroScaleAmp);
+  const rel = nodeOverride(peak, 'B', opts);
+  assert.equal(rel.emissive, EPOCH_PULSE.baseEmissive * (1 + EPOCH_PULSE.amp));
+  assert.equal(rel.boost, 1);
+  const other = nodeOverride(peak, 'E', opts);
+  assert.equal(other.emissive, EPOCH_PULSE.baseEmissive);
+  assert.equal(other.boost, 1);
+  const start = nodeOverride(arrive('A'), 'A', opts);
+  assert.equal(start.emissive, EPOCH_PULSE.baseEmissive);
+  assert.equal(start.boost, 1);
+});
+
+test('主役の脈動も reduced-motion では静止する', () => {
+  const peak = advancePulse(arrive('A'), EPOCH_PULSE.periodSec / 2);
+  const hero = nodeOverride(peak, 'A', { reduced: true, major: false });
+  assert.equal(hero.emissive, EPOCH_PULSE.baseEmissive);
+  assert.equal(hero.boost, 1);
+  assert.equal(pulseWave(peak, true), 0);
+});
+
+test('関係辺は不透明度が脈動し、非関係辺は脈動しない', () => {
+  const peak = advancePulse(arrive('A'), EPOCH_PULSE.periodSec / 2);
+  assert.equal(edgeOverride(peak, 'A', 'B').pulse, 1 + EPOCH_PULSE.edgeAmp);
+  assert.equal(edgeOverride(peak, 'B', 'A').pulse, 1 + EPOCH_PULSE.edgeAmp);
+  assert.equal(edgeOverride(peak, 'D', 'E').pulse, 1);
+  assert.equal(edgeOverride(arrive('A'), 'A', 'B').pulse, 1);
+  assert.equal(edgeOverride(peak, 'A', 'B', true).pulse, 1);
+});
+
+test('新しい振幅の定数も安全範囲外は拒否する', () => {
+  assert.throws(() => assertPulseConfig({ heroEmissive: 1.01 }), RangeError);
+  assert.throws(() => assertPulseConfig({ heroScaleAmp: 0.41 }), RangeError);
+  assert.throws(() => assertPulseConfig({ edgeAmp: 1.01 }), RangeError);
+  assert.doesNotThrow(() => assertPulseConfig({ heroEmissive: 1, heroScaleAmp: 0.4, edgeAmp: 1 }));
 });
