@@ -60,7 +60,8 @@ export function needsAnotherFrame(s) {
     || s.epochPulsing
     || s.bloomAnimating
     || s.focusFading
-    || s.edgeFlowing,
+    || s.edgeFlowing
+    || s.lineageAnimating,
   );
 }
 
