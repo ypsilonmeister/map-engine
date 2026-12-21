@@ -50,6 +50,10 @@ import {
 } from './year_hist.js';
 import { getLang, onLangChange } from './lang.js';
 import {
+  STATE_STRINGS, BOOKMARK_NAME_MAX, makeState, parseStateFragment, buildStateUrl, restoreView,
+  bookmarkStorageKey, parseBookmarks, normalizeBookmarkName, addBookmark, removeBookmark,
+} from './state_url.js';
+import {
   FREEZE,
   coolingHeat,
   updateCalm,
@@ -1077,7 +1081,7 @@ playBtn.addEventListener('click', () => {
 });
 let tickCount = 0;
 setInterval(() => {
-  if (!playing || guideState.active || epochQueue.length > 0 || aboutDialog.open) return;
+  if (!playing || guideState.active || epochQueue.length > 0 || aboutDialog.open || bookmarkDialog.open) return;
   tickCount++;
   const min = Number(slider.min);
   const max = Number(slider.max);
@@ -1957,7 +1961,7 @@ guideExit.addEventListener('click', exitGuide);
 
 // 系譜の表示中だけ Esc で解除する（エポックのダイアログ・年代ヒストグラムの Esc とは表示が排他）
 window.addEventListener('keydown', ev => {
-  if (ev.key !== 'Escape' || lineageView === null || guideState.active) return;
+  if (ev.key !== 'Escape' || lineageView === null || guideState.active || bookmarkDialog.open) return;
   ev.preventDefault();
   endLineage({ snap: true });
 });
@@ -2353,6 +2357,7 @@ onLangChange(nextLang => {
   renderLegend();
   updatePlayBtnUI();
   renderViewModeBtn();
+  renderStateUi();
   if (histEnabled) updateHistLabel();
   applyTime({ suppressSpawn: true }); // ラベル差し替えの再描画もここで要求される
   if (selectedId && byId.has(selectedId)) {
@@ -2411,6 +2416,7 @@ function freezePhysics() {
     if (controls.autoRotate) autoRotateFade = { elapsed: 0 };
   }
   fitOnFreeze();
+  settleViewState();
 }
 // 物理の再開：連続時間をリセットし、通常時のみ凍結を解除してフレームを要求する。
 // 出現やリリースで設定した速度は消さない。
@@ -2737,11 +2743,25 @@ window.addEventListener('pointercancel', cancelDrag);
 renderer.domElement.addEventListener('lostpointercapture', cancelDrag);
 window.addEventListener('blur', () => endDrag({ inertia: false }));
 
-// ---- 深リンク #node=<ID>（#59）。初回ロードと hashchange。不正・存在しない ID は何もしない ----
+// ---- 深リンク #node=<ID>（#59）と状態つき共有URL #s=（#21）。初回ロードと hashchange。不正・存在しない ID は何もしない ----
 let fragmentState = { pending: false };
+let statePending = false; // ガイド中に #s= が来た（終了時に反映する）
 function applyNodeFragment(type = 'hash') {
+  const { state, nodeHash } = parseStateFragment(location.hash);
+  if (type === 'hash') statePending = false;
+  if (state && (type === 'hash' || statePending)) {
+    fragmentState = { pending: false };
+    if (guideState.active) { statePending = true; return; }
+    statePending = false;
+    // #s= の n があれば #node= より優先する
+    applyViewState(state, state.n ?? reduceFragment(fragmentState, {
+      type: 'hash', hash: nodeHash, guideActive: false, has: id => byId.has(id),
+    }).select);
+    return;
+  }
+  if (state) return;
   const r = reduceFragment(fragmentState, {
-    type, hash: location.hash, guideActive: guideState.active, has: id => byId.has(id),
+    type, hash: nodeHash, guideActive: guideState.active, has: id => byId.has(id),
   });
   fragmentState = r.state;
   if (r.select === null) return;
@@ -2750,6 +2770,195 @@ function applyNodeFragment(type = 'hash') {
   if (n.year != null && n.year > currentYear()) setPlayYear(Number(slider.max));
   selectNode(n);
 }
+
+// ---- 状態の保存・共有（#21） ----
+// 配置が収束する前に当てた視点は、収束した時点でもう一度合わせる（その間に操作があればやめる）
+let viewPending = null; // { state, id, position, target }
+
+// state: 検証済みの状態。id: 選択するノード（地図に無ければ選択しない）
+function applyViewState(state, id = state.n) {
+  dismissIntro();
+  if (epochDialog.open) {
+    epochQueue.length = 0;
+    epochDialog.close();
+  }
+  if (playing) {
+    playing = false;
+    updatePlayBtnUI();
+  }
+  clearHistHighlight();
+  endLineage({ apply: false });
+  setPlayYear(state.y);
+  applyTime({ suppressSpawn: reducedMotion || bakedStart });
+  const n = id === null ? undefined : byId.get(id);
+  if (n) selectNode(n);
+  else clearSelection();
+  syncYearHist();
+
+  controls.autoRotate = false;
+  autoRotateFade = null;
+  controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
+  camAnim = null;
+  // 全景追従（fit）に引き戻されないよう、手動の視点にする
+  cameraMode = Guide.nextCameraMode(cameraMode, 'select-move').mode;
+  clearViewOffsetNow();
+  camera.position.fromArray(state.c);
+  controls.target.fromArray(state.t);
+  controls.update();
+  viewPending = {
+    state, id: n?.id ?? null, position: camera.position.clone(), target: controls.target.clone(),
+  };
+  if (physicsFrozen) settleViewState({ instant: true });
+  invalidate();
+}
+
+function settleViewState({ instant = false } = {}) {
+  const p = viewPending;
+  if (!p) return;
+  viewPending = null;
+  const untouched = !guideState.active && cameraMode === 'manual' && selectedId === p.id
+    && camera.position.distanceTo(p.position) < 0.5 && controls.target.distanceTo(p.target) < 0.5;
+  if (!untouched || p.id === null) return;
+  const view = restoreView(p.state, pos.get(p.id), fitViewport());
+  moveCameraTo({
+    position: toVec(view.position),
+    target: toVec(view.target),
+    viewOffset: { x: 0, y: curViewOffset.y },
+  }, { type: 'state', instant });
+}
+
+const stateText = (key, ...args) => tOr(lang, key, STATE_STRINGS[lang][key], ...args);
+const currentViewState = () => makeState({
+  position: camera.position, target: controls.target, selectedId, year: currentYear(),
+});
+const makeEl = (tag, props = {}) => Object.assign(document.createElement(tag), props);
+
+const stateRow = makeEl('div', { className: 'row state-row' });
+const shareBtn = makeEl('button', { type: 'button', id: 'shareBtn' });
+const bookmarkBtn = makeEl('button', { type: 'button', id: 'bookmarkBtn' });
+const shareStatus = makeEl('span', { className: 'share-status' });
+shareStatus.setAttribute('role', 'status');
+const shareUrlBox = makeEl('input', { type: 'text', className: 'share-url', readOnly: true, hidden: true });
+stateRow.append(shareBtn, bookmarkBtn, shareStatus, shareUrlBox);
+legend.before(stateRow);
+
+const bookmarkDialog = makeEl('dialog', { id: 'bookmarkDialog' });
+bookmarkDialog.setAttribute('closedby', 'any');
+bookmarkDialog.setAttribute('aria-labelledby', 'bookmarkTitle');
+const bookmarkTitle = makeEl('h2', { id: 'bookmarkTitle' });
+const bookmarkForm = makeEl('form', { className: 'bookmark-form' });
+const bookmarkNameLabel = makeEl('span');
+const bookmarkNameInput = makeEl('input', { type: 'text', maxLength: BOOKMARK_NAME_MAX, autocomplete: 'off' });
+const bookmarkLabel = makeEl('label');
+bookmarkLabel.append(bookmarkNameLabel, bookmarkNameInput);
+const bookmarkSaveBtn = makeEl('button', { type: 'submit' });
+bookmarkForm.append(bookmarkLabel, bookmarkSaveBtn);
+const bookmarkMessage = makeEl('p', { className: 'note' });
+bookmarkMessage.setAttribute('role', 'status');
+const bookmarkList = makeEl('ul', { className: 'bookmark-list' });
+const bookmarkEmpty = makeEl('p', { className: 'note' });
+const bookmarkCloseBtn = makeEl('button', { type: 'button' });
+const bookmarkActions = makeEl('div', { className: 'dialog-actions' });
+bookmarkActions.append(bookmarkCloseBtn);
+bookmarkDialog.append(bookmarkTitle, bookmarkForm, bookmarkMessage, bookmarkList, bookmarkEmpty, bookmarkActions);
+document.body.append(bookmarkDialog);
+installLightDismissFallback(bookmarkDialog);
+
+const bookmarkKey = bookmarkStorageKey(STORAGE_KEY);
+function readBookmarks() {
+  try {
+    return parseBookmarks(window.localStorage.getItem(bookmarkKey));
+  } catch {
+    return [];
+  }
+}
+function writeBookmarks(list) {
+  try {
+    window.localStorage.setItem(bookmarkKey, JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function renderBookmarks() {
+  const list = readBookmarks();
+  bookmarkList.replaceChildren(...list.map(({ name, state }) => {
+    const li = makeEl('li');
+    const load = makeEl('button', { type: 'button', className: 'bookmark-load', textContent: name });
+    load.addEventListener('click', () => {
+      bookmarkDialog.close();
+      applyViewState(state);
+    });
+    const del = makeEl('button', { type: 'button', textContent: stateText('bookmarkDelete') });
+    del.setAttribute('aria-label', stateText('bookmarkDeleteAria', name));
+    del.addEventListener('click', () => {
+      const ok = writeBookmarks(removeBookmark(readBookmarks(), name));
+      bookmarkMessage.textContent = ok ? '' : stateText('bookmarkSaveFailed');
+      renderBookmarks();
+      bookmarkNameInput.focus();
+    });
+    li.append(load, del);
+    return li;
+  }));
+  bookmarkEmpty.hidden = list.length > 0;
+}
+
+function renderStateUi() {
+  shareBtn.textContent = stateText('shareBtn');
+  bookmarkBtn.textContent = stateText('bookmarkBtn');
+  shareStatus.textContent = '';
+  shareUrlBox.hidden = true;
+  shareUrlBox.setAttribute('aria-label', stateText('shareUrlLabel'));
+  bookmarkTitle.textContent = stateText('bookmarkTitle');
+  bookmarkNameLabel.textContent = stateText('bookmarkName');
+  bookmarkSaveBtn.textContent = stateText('bookmarkSave');
+  bookmarkCloseBtn.textContent = stateText('bookmarkClose');
+  bookmarkEmpty.textContent = stateText('bookmarkEmpty');
+  bookmarkMessage.textContent = '';
+  renderBookmarks();
+}
+renderStateUi();
+
+shareBtn.addEventListener('click', async () => {
+  dismissIntro();
+  const url = buildStateUrl(location.href, currentViewState());
+  shareStatus.textContent = '';
+  shareUrlBox.hidden = true;
+  try {
+    await navigator.clipboard.writeText(url);
+    shareStatus.textContent = stateText('shareCopied');
+  } catch {
+    // 非セキュアな配信や権限拒否では、手で写せるように URL を出す
+    shareStatus.textContent = stateText('shareFailed');
+    shareUrlBox.value = url;
+    shareUrlBox.hidden = false;
+    shareUrlBox.select();
+  }
+});
+bookmarkBtn.addEventListener('click', () => {
+  dismissIntro();
+  bookmarkMessage.textContent = '';
+  bookmarkNameInput.value = '';
+  renderBookmarks();
+  bookmarkDialog.showModal();
+  bookmarkNameInput.focus();
+});
+bookmarkCloseBtn.addEventListener('click', () => bookmarkDialog.close());
+bookmarkForm.addEventListener('submit', ev => {
+  ev.preventDefault();
+  const name = normalizeBookmarkName(bookmarkNameInput.value);
+  if (!name) {
+    bookmarkMessage.textContent = stateText('bookmarkNeedName');
+    return;
+  }
+  const ok = writeBookmarks(addBookmark(readBookmarks(), name, currentViewState()));
+  bookmarkMessage.textContent = ok ? '' : stateText('bookmarkSaveFailed');
+  if (ok) bookmarkNameInput.value = '';
+  renderBookmarks();
+});
+// ---- 状態の保存・共有ここまで ----
+
 window.addEventListener('hashchange', () => applyNodeFragment('hash'));
 applyNodeFragment('hash');
 
@@ -2866,6 +3075,12 @@ if (engineDebug) {
         gain: pulseGain(epochPulse, reducedMotion),
       };
     },
+    screenOf(id) {
+      const p = pos.get(id);
+      return p && Guide.projectToScreen(p, currentView(), fitViewport());
+    },
+    viewState() { return currentViewState(); },
+    physicsFrozen() { return physicsFrozen; },
     viewMode() {
       return { mode: viewMode.mode, zScale: viewMode.zScale, animating: !!viewMode.anim, pinned: !!viewBaseZ };
     },

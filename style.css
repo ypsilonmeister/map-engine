@@ -618,7 +618,8 @@ body.guide-active #detail { display: none; }
 .label-sprite { pointer-events: none; }
 
 /* ---- 説明ダイアログ (<dialog>) ---- */
-dialog#aboutDialog {
+dialog#aboutDialog,
+dialog#bookmarkDialog {
   width: min(520px, calc(100vw - 24px));
   max-height: calc(100dvh - 32px);
   overflow: auto;
@@ -631,10 +632,13 @@ dialog#aboutDialog {
   font-size: 14px;
   line-height: 1.65;
 }
-dialog#aboutDialog h2 { margin: 0 0 10px; font-size: 18px; color: #fff; }
+dialog#aboutDialog h2,
+dialog#bookmarkDialog h2 { margin: 0 0 10px; font-size: 18px; color: #fff; }
 dialog#aboutDialog p { margin: 0 0 10px; }
-dialog#aboutDialog .note { color: #a7b1cc; font-size: 13px; }
-dialog#aboutDialog .dialog-actions {
+dialog#aboutDialog .note,
+dialog#bookmarkDialog .note { color: #a7b1cc; font-size: 13px; }
+dialog#aboutDialog .dialog-actions,
+dialog#bookmarkDialog .dialog-actions {
   margin-top: 14px;
   display: flex;
   justify-content: flex-end;
@@ -648,6 +652,29 @@ dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+/* ---- 状態の保存・共有（共有URL・視点しおり） ---- */
+.state-row button,
+#bookmarkDialog button,
+#bookmarkDialog input {
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 13px;
+  color: #e8eaf2;
+  background: rgba(var(--field-rgb), .75);
+  border: 1px solid rgba(var(--line-rgb), .35);
+  border-radius: 10px;
+}
+.state-row button,
+#bookmarkDialog button { cursor: pointer; font-weight: 600; }
+.share-status { font-size: 13px; color: #c6cbdd; }
+.share-url { flex: 1 1 100%; min-width: 0; min-height: 36px; font-size: 12px; }
+.bookmark-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.bookmark-form label { flex: 1 1 200px; }
+.bookmark-form input { flex: 1; min-width: 0; }
+.bookmark-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.bookmark-list li { display: flex; gap: 6px; }
+#bookmarkDialog .bookmark-load { flex: 1; min-width: 0; text-align: start; overflow-wrap: anywhere; }
 
 /* ---- エポックダイアログ (<dialog>) ---- */
 dialog#epochDialog {
