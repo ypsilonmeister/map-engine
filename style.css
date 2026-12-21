@@ -967,3 +967,8 @@ dialog#epochDialog .epoch-progress.is-held .epoch-progress-fill { opacity: .45; 
 /* 統合ビューの地図チップ（#70 B2）。MAP_FILTER を宣言した地図だけ #mapChips が作られる */
 #mapChips .chip { cursor: pointer; font: inherit; }
 #mapChips .chip.active { outline: 2px solid var(--accent, #7cc4ff); outline-offset: 1px; }
+
+/* 統合モードの凡例（#70 B3）: 地図ごとの節見出しと、フィルターで沈んだ分野の淡く表示 */
+.legend .legend-map { font-size: 12px; font-weight: 700; color: #e8ecf8; align-self: center; margin: 0 2px 0 8px; }
+.legend .chip.dim { opacity: .35; }
+#legendToggle { cursor: pointer; font: inherit; }

@@ -83,6 +83,22 @@ export function composeDimFactor({ coef = null, focusKeep = null, focusLevel = 0
 
 /** チップの文言（エンジン既定。地図側 STRINGS の同名キーで上書きできる） */
 export const MAP_FILTER_STRINGS = {
-  ja: { mapFilterAll: 'すべて' },
-  en: { mapFilterAll: 'All' },
+  ja: { mapFilterAll: 'すべて', legendToggle: '凡例', legendEdges: '関係の種類' },
+  en: { mapFilterAll: 'All', legendToggle: 'Legend', legendEdges: 'Relation types' },
 };
+
+/**
+ * 凡例の分野チップを淡くするか（B3）。フィルター係数表があるとき、
+ * その分野のノードの最大係数が 1 未満（全部が半減光以下）なら淡くする。
+ */
+export function legendGroupDimmed(coef, nodes, group) {
+  if (!coef) return false;
+  let max = 0;
+  for (const n of nodes) {
+    if (n.group !== group) continue;
+    const f = coef.get(n.id) ?? MAP_FILTER_DIM;
+    if (f > max) max = f;
+    if (max >= 1) return false;
+  }
+  return max < 1;
+}

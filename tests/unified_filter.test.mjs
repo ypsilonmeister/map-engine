@@ -58,3 +58,16 @@ test('mapFilterFactor: 係数表が無ければ1、未知のidは DIM', () => {
   const coef = mapFilterCoefficients(nodes, edges, 'a');
   assert.equal(mapFilterFactor(coef, 'UNKNOWN'), MAP_FILTER_DIM);
 });
+
+test('legendGroupDimmed: 分野の最大係数が1未満なら淡くする', async () => {
+  const { legendGroupDimmed } = await import('../unified_filter.js');
+  const ns = [
+    { id: 'A1', map: 'a', group: 'G1' }, { id: 'B1', map: 'b', group: 'G2' }, { id: 'C1', map: 'c', group: 'G3' },
+  ];
+  const es = [{ s: 'A1', t: 'B1' }, { s: 'B1', t: 'C1' }];
+  const coef = mapFilterCoefficients(ns, es, 'a');
+  assert.equal(legendGroupDimmed(coef, ns, 'G1'), false); // 自地図は1
+  assert.equal(legendGroupDimmed(coef, ns, 'G2'), false); // 1ホップも1
+  assert.equal(legendGroupDimmed(coef, ns, 'G3'), true);  // 2ホップは0.5 → 淡い
+  assert.equal(legendGroupDimmed(null, ns, 'G3'), false); // フィルター無しでは淡くしない
+});

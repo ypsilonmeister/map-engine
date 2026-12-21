@@ -23,6 +23,9 @@ export function spiralPoints(n) {
  * @param counts Map<key, 件数>
  * @returns Map<key, {x,y,z}>
  */
+/** クラスタモードの中心間隔の物差し（staticLayout の 7 より広げ、島同士を離す） */
+export const CLUSTER_SPACING = 12;
+
 export function clusterCenters(keys, counts, { radius = 52, spacing = 7, scaleToFit = false } = {}) {
   const pts = spiralPoints(keys.length);
   const centers = new Map(keys.map((k, i) => [k, {
