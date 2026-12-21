@@ -40,6 +40,8 @@
 
 7枚目「AIの関連地図」（モデルと論文の系譜）を準備中です。
 
+このリポジトリの `meta-map` ブランチには、7枚の地図をつなぐ「地図の地図」のサイト一式が置かれ、GitHub Pages で https://ypsilonmeister.github.io/map-engine/ として公開されています（エンジン本体は main が正本で、meta-map 側の `engine/` はそのコピーです）。
+
 各地図の CI は checkout（submodules: true）のうえで `python3 engine/build_data.py` を実行し、再生成した data.json がコミット済みのものと一致することを検査します。あわせて `node engine/tools/validate_stories.mjs` で stories.js と data.json の照合も検査します。
 
 ## 地図ごとの導入設定
