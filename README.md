@@ -9,7 +9,7 @@
 - i18n.js / lang.js: 言語切替の仕組み（文案は config.js）
 - map_style.js: 色・線種の受け渡し（実体は config.js）
 - stories_lib.js: ストーリー検証（各地図の stories.js はデータのみ）
-- build_data.py: CSV → data.json 生成（CWD の map_config.json を読む。各地図側の palette.json を検証し、分野色・線種色を data.json の palette として埋め込む）。データ整合性も検証し、ノードIDの重複・エッジ端点の欠落・自己ループ・重複エッジはビルドを止め、完全孤立ノードと時間矛盾（関係年が両端の年の早い方より前）は警告する
+- build_data.py: CSV → data.json 生成（CWD の map_config.json を読む。各地図側の palette.json を検証し、分野色・線種色・材質名を data.json の palette として埋め込む）。データ整合性も検証し、ノードIDの重複・エッジ端点の欠落・自己ループ・重複エッジはビルドを止め、完全孤立ノードと時間矛盾（関係年が両端の年の早い方より前）は警告する
 - tools/validate_stories.mjs: 地図側 CI から stories.js と data.json の照合を行う検証ツール（実行時の検証と同じ関数で判定する）
 - physics_freeze.js: 物理の収束凍結・オンデマンド描画の予約・動きを減らす設定の静止配置・辺バッファ更新・計測カウンタ（純関数）
 - edge_batch.js / edge_style.js: 辺を「種別 × 細線／太線」の LineSegments2 に束ね、辺ごとの不透明度を属性で持つ
@@ -74,6 +74,26 @@
 ノードの球と脇役の点は、分野色の色相と彩度を保ったまま、古いほど暗く新しいほど明るくします（OKLCH の明度のみ。年のないノードは分野色のまま、グロー・凡例・辺は変わりません）。最古の色も背景とのコントラスト比 3:1 を保ちます。`config.js` に `export const ERA_SHADE = false` を置くと無効に、`{ dark: 0.18, light: 0.04 }`（既定）で下げ幅と上げ幅の上限を変えられます。色域の都合で、幅は分野ごとに異なります。
 
 辺の描画は three の `LineMaterial` のシェーダを書き換えるため、各地図の importmap の `three@0.160.0` 固定が前提です。版を上げて目印が消えた場合は読み込み時に例外になります。
+
+## 材質プリセット
+
+各地図の `palette.json` に `material` を書くと、ノードの球とハブのハローの材質が変わります。分野色そのものは変わりません。指定しない地図は従来の見た目のままです。
+
+```json
+{ "material": "stone", "groups": { "絵画": "#d94f70" } }
+```
+
+| 名前 | 見た目 |
+| --- | --- |
+| `standard` | 従来の見た目（指定なしと同じ） |
+| `crystal` | 面の立った光沢（結晶） |
+| `stone` | つや消しの石材。ハローは控えめ |
+| `brass` | 金属感のある広めの照り（真鍮） |
+| `halo` | ハブの周りに同心の輪（共鳴ハロー） |
+
+指定は地図全体に1つです。`build_data.py` は未知の名前を見つけると止まります（`data.json` を直接書き換えて未知の名前になった場合、画面は警告を出して `standard` で描きます）。反映には `data.json` の作り直しと、`engine/` submodule の更新が必要です。
+
+プリセットの値は `node_material.js` にあります。追加・変更するときは `build_data.py` の `MATERIAL_NAMES` も揃え、`node --test tests/node_material.test.mjs` と `node tools/perf/materials.mjs color` で分野色の色差を確かめてください。
 
 ## 背景の質感
 

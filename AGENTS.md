@@ -23,7 +23,7 @@
 - `config.js` — 種別・分野のラベル、色、文言（必須項目は後述）
 - `stories.js` — ガイドのストーリー定義
 - `index.html` — 既存地図のものを土台に、タイトルと og を差し替える（エンジンrepoに index.html は無い）
-- `map_config.json` / `palette.json` — 配置モードと色
+- `map_config.json` / `palette.json` — 配置モードと色（ノードの材質は `palette.json` の `material`。名前は README の「材質プリセット」）
 - `og.png` — index.html の og:image が指す共有用画像
 - `data.json` — build_data.py の生成物（コミットして配信する）
 - `.github/workflows/ci.yml` — 既存地図のものをコピー（stories 照合を含む）
