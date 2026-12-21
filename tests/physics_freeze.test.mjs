@@ -446,3 +446,16 @@ test('bakedPositions: 空・非配列は null', () => {
   assert.equal(bakedPositions(null), null);
   assert.equal(bakedPositions(undefined), null);
 });
+
+test('staticLayout: keyOf を渡すとそのキーで中心を引く', () => {
+  const centers = new Map([['a', { x: 100, y: 0, z: 0 }], ['b', { x: -100, y: 0, z: 0 }]]);
+  const nodes = [
+    { id: 'N1', group: 'G', map: 'a' },
+    { id: 'N2', group: 'G', map: 'b' },
+    { id: 'N3', group: 'G', map: 'zzz' },
+  ];
+  const out = staticLayout(nodes, centers, { keyOf: n => (centers.has(n.map) ? n.map : null) });
+  assert.ok(out.get('N1').x > 50);
+  assert.ok(out.get('N2').x < -50);
+  assert.ok(Math.abs(out.get('N3').x) < 50); // 中心のないキーは原点の周り
+});
