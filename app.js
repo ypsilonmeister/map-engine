@@ -56,6 +56,7 @@ import {
   needsAnotherFrame,
   createFrameScheduler,
   staticLayout,
+  bakedPositions,
   reducedPlacement,
   writeSegment,
   createPerf,
@@ -251,10 +252,14 @@ function computeStaticLayout() {
   return staticLayout(data.nodes, groupCenter);
 }
 const pos = new Map();
+let bakedStart = false;
 {
   // 動きを減らす設定では、同期の1,200ステップの代わりに O(N) の分野別静止配置で始める
+  // 焼き込み座標（全ノードに x/y/z がある場合）があれば、それを初期配置として凍結状態で始める
   const t0 = performance.now();
-  const initial = reducedMotion ? computeStaticLayout() : null;
+  const baked = bakedPositions(data.nodes);
+  const initial = baked ?? (reducedMotion ? computeStaticLayout() : null);
+  if (baked) { bakedStart = true; physicsFrozen = true; }
   if (initial) {
     perf.count('layoutMs', performance.now() - t0);
     for (const id of initial.keys()) settledIds.add(id); // 静止配置は広がった配置として扱う
@@ -2536,7 +2541,7 @@ function syncPositions() {
 {
   camera.position.set(0, 34, 128);
   controls.target.set(0, 0, 0);
-  if (reducedMotion) {
+  if (reducedMotion || bakedStart) {
     cameraMode = 'auto-settled';
     fitNow();
   } else {
