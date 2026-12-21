@@ -1,0 +1,25 @@
+始点,終点,種別,根拠,出所W番号,関係発見年,年確度（エッジ）,basis_en
+MAP_NUMBER_LAW,PERCEPTRON,錨,数と法則の地図に登場する共有ノード（ID: PERCEPTRON）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 数と法則 map (ID: PERCEPTRON); an anchor of the cross-map links.
+MAP_AI,PERCEPTRON,錨,AIの地図に登場する共有ノード（ID: PERCEPTRON）。地図間リンクの錨。,,2026,確定,Shared node appearing in the AI map (ID: PERCEPTRON); an anchor of the cross-map links.
+MAP_ART,LE_CORBUSIER,錨,様式と人の地図に登場する共有ノード（ID: LE_CORBUSIER）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 様式と人 map (ID: LE_CORBUSIER); an anchor of the cross-map links.
+MAP_DESIGN,LE_CORBUSIER,錨,デザインの地図に登場する共有ノード（ID: LE_CORBUSIER）。地図間リンクの錨。,,2026,確定,Shared node appearing in the デザイン map (ID: LE_CORBUSIER); an anchor of the cross-map links.
+MAP_ART,MIES_VAN_DER_ROHE,錨,様式と人の地図に登場する共有ノード（ID: MIES_VAN_DER_ROHE）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 様式と人 map (ID: MIES_VAN_DER_ROHE); an anchor of the cross-map links.
+MAP_DESIGN,MIES_VAN_DER_ROHE,錨,デザインの地図に登場する共有ノード（ID: MIES_VAN_DER_ROHE）。地図間リンクの錨。,,2026,確定,Shared node appearing in the デザイン map (ID: MIES_VAN_DER_ROHE); an anchor of the cross-map links.
+MAP_ART,WALTER_GROPIUS,錨,様式と人の地図に登場する共有ノード（ID: WALTER_GROPIUS）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 様式と人 map (ID: WALTER_GROPIUS); an anchor of the cross-map links.
+MAP_DESIGN,WALTER_GROPIUS,錨,デザインの地図に登場する共有ノード（ID: WALTER_GROPIUS）。地図間リンクの錨。,,2026,確定,Shared node appearing in the デザイン map (ID: WALTER_GROPIUS); an anchor of the cross-map links.
+MAP_ART,ALVAR_AALTO,錨,様式と人の地図に登場する共有ノード（ID: ALVAR_AALTO）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 様式と人 map (ID: ALVAR_AALTO); an anchor of the cross-map links.
+MAP_DESIGN,ALVAR_AALTO,錨,デザインの地図に登場する共有ノード（ID: ALVAR_AALTO）。地図間リンクの錨。,,2026,確定,Shared node appearing in the デザイン map (ID: ALVAR_AALTO); an anchor of the cross-map links.
+MAP_ART,PIERRE_JEANNERET,錨,様式と人の地図に登場する共有ノード（ID: PIERRE_JEANNERET）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 様式と人 map (ID: PIERRE_JEANNERET); an anchor of the cross-map links.
+MAP_DESIGN,PIERRE_JEANNERET,錨,デザインの地図に登場する共有ノード（ID: PIERRE_JEANNERET）。地図間リンクの錨。,,2026,確定,Shared node appearing in the デザイン map (ID: PIERRE_JEANNERET); an anchor of the cross-map links.
+MAP_ART,BAUHAUS_STYLE,錨,様式と人の地図に登場する共有ノード（ID: BAUHAUS_STYLE）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 様式と人 map (ID: BAUHAUS_STYLE); an anchor of the cross-map links.
+MAP_DESIGN,BAUHAUS_STYLE,錨,デザインの地図に登場する共有ノード（ID: BAUHAUS_STYLE）。地図間リンクの錨。,,2026,確定,Shared node appearing in the デザイン map (ID: BAUHAUS_STYLE); an anchor of the cross-map links.
+MAP_MUSIC,PYTHAGORAS,錨,音楽の地図に登場する共有ノード（ID: PYTHAGORAS）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 音楽 map (ID: PYTHAGORAS); an anchor of the cross-map links.
+MAP_PHILOSOPHY,PYTHAGORAS,錨,思想と哲学の地図に登場する共有ノード（ID: PYTHAGORAS）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 思想と哲学 map (ID: PYTHAGORAS); an anchor of the cross-map links.
+MAP_MUSIC,AL_FARABI,錨,音楽の地図に登場する共有ノード（ID: AL_FARABI）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 音楽 map (ID: AL_FARABI); an anchor of the cross-map links.
+MAP_PHILOSOPHY,AL_FARABI,錨,思想と哲学の地図に登場する共有ノード（ID: AL_FARABI）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 思想と哲学 map (ID: AL_FARABI); an anchor of the cross-map links.
+MAP_MUSIC,TABULA_RASA,錨,音楽の地図に登場する共有ノード（ID: TABULA_RASA）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 音楽 map (ID: TABULA_RASA); an anchor of the cross-map links.
+MAP_PHILOSOPHY,TABULA_RASA,錨,思想と哲学の地図に登場する共有ノード（ID: TABULA_RASA）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 思想と哲学 map (ID: TABULA_RASA); an anchor of the cross-map links.
+MAP_PHILOSOPHY,MOTOORI_NORINAGA,錨,思想と哲学の地図に登場する共有ノード（ID: MOTOORI_NORINAGA）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 思想と哲学 map (ID: MOTOORI_NORINAGA); an anchor of the cross-map links.
+MAP_LINGUISTICS,MOTOORI_NORINAGA,錨,言語学の地図に登場する共有ノード（ID: MOTOORI_NORINAGA）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 言語学 map (ID: MOTOORI_NORINAGA); an anchor of the cross-map links.
+MAP_PHILOSOPHY,KOJIKIDEN,錨,思想と哲学の地図に登場する共有ノード（ID: KOJIKIDEN）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 思想と哲学 map (ID: KOJIKIDEN); an anchor of the cross-map links.
+MAP_LINGUISTICS,KOJIKIDEN,錨,言語学の地図に登場する共有ノード（ID: KOJIKIDEN）。地図間リンクの錨。,,2026,確定,Shared node appearing in the 言語学 map (ID: KOJIKIDEN); an anchor of the cross-map links.

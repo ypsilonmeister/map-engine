@@ -1,0 +1,18 @@
+{
+ "default_group": "地図",
+ "field_en": {
+  "地図": "Maps",
+  "人物": "People",
+  "概念": "Concepts",
+  "様式": "Styles",
+  "書物": "Books"
+ },
+ "field_to_group": {
+  "地図": "地図",
+  "人物": "人物",
+  "概念": "概念",
+  "様式": "様式",
+  "書物": "書物"
+ },
+ "step_mode": "rank"
+}
