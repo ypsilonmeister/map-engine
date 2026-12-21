@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>音楽の関連地図</title>
+<meta name="description" content="音楽はリズム・メロディ・ハーモニーの3要素から始まった。音楽はリズム・メロディ・ハーモニーの3要素から始まった。人物は師弟で、作品と技法は様式を経由してつながる3D関連地図。">
+<meta property="og:title" content="音楽の関連地図">
+<meta property="og:description" content="音楽はリズム・メロディ・ハーモニーの3要素から始まった。音楽はリズム・メロディ・ハーモニーの3要素から始まった。人物は師弟で、作品と技法は様式を経由してつながる3D関連地図。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ypsilonmeister.github.io/music-map/">
+<meta property="og:site_name" content="音楽の関連地図">
+<meta property="og:locale" content="ja_JP">
+<meta property="og:image" content="https://ypsilonmeister.github.io/music-map/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:alt" content="音楽の関連地図。音楽はリズム・メロディ・ハーモニーの3要素から始まった。人物は師弟で、作品と技法は様式を経由してつながる3D関連地図。">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="音楽の関連地図">
+<meta name="twitter:description" content="音楽はリズム・メロディ・ハーモニーの3要素から始まった。音楽はリズム・メロディ・ハーモニーの3要素から始まった。人物は師弟で、作品と技法は様式を経由してつながる3D関連地図。">
+<meta name="twitter:image" content="https://ypsilonmeister.github.io/music-map/og.png">
+<meta name="twitter:image:alt" content="音楽の関連地図。音楽はリズム・メロディ・ハーモニーの3要素から始まった。人物は師弟で、作品と技法は様式を経由してつながる3D関連地図。">
+<link rel="stylesheet" href="engine/style.css">
+<script type="importmap">
+{"imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<header>
+  <h1 data-i18n="siteTitle">音楽の関連地図</h1>
+  <div class="header-actions">
+    <button id="langBtn" type="button" class="hdr-btn hdr-lang" lang="en" aria-label="JA/EN: Switch to English">
+      <span class="lang-opt is-active" data-lang="ja">JA</span>/<span class="lang-opt" data-lang="en">EN</span>
+    </button>
+    <button id="guideBtn" type="button" class="hdr-btn hdr-guide" data-i18n="guideBtn" disabled>ガイド</button>
+    <button id="aboutBtn" type="button" class="hdr-btn hdr-about" aria-label="この地図について" data-i18n-aria-label="aboutBtnLabel">
+      <span class="label-wide" data-i18n="aboutBtnLabel">この地図について</span>
+      <span class="label-compact" aria-hidden="true" data-i18n="aboutBtnCompact">説明</span>
+    </button>
+  </div>
+</header>
+
+<div id="controls">
+  <div class="row controls-main">
+    <button id="playBtn" type="button" aria-label="再生" data-i18n-aria-label="playAria">
+      <span class="play-icon" aria-hidden="true">▶</span><span class="play-text" data-i18n="playText"> 再生</span>
+    </button>
+    <input id="timeSlider" type="range" min="0" max="1000" value="1000" aria-label="表示する時期" data-i18n-aria-label="timeSliderAria">
+    <span id="timeLabel"></span>
+    <button id="settingsBtn" type="button" class="settings-toggle" aria-expanded="false" aria-controls="controlsExtra" data-i18n="settingsBtn">表示設定</button>
+  </div>
+  <div id="controlsExtra" class="controls-extra">
+    <div class="row">
+      <label><span data-i18n="typeFilterLabel">種別フィルタ:</span>
+        <select id="typeSel">
+          <option value="" data-i18n="typeFilterAll">すべて</option>
+          <option value="師弟" data-i18n="typeMentorship">師弟</option><option value="制作" data-i18n="typeCreated">制作</option><option value="発明" data-i18n="typeInvented">発明</option>
+          <option value="確立" data-i18n="typeEstablished">確立</option><option value="帰属" data-i18n="typeBelongs">帰属</option><option value="系譜" data-i18n="typeLineage">系譜</option>
+          <option value="実現" data-i18n="typeRealized">実現</option><option value="可能にした" data-i18n="typeEnabled">可能にした</option>
+        </select>
+      </label>
+      <input id="searchBox" type="search" placeholder="ノード検索（名前・ID）" aria-label="ノード検索" data-i18n-placeholder="searchPlaceholder" data-i18n-aria-label="searchAria">
+      <label class="epoch-toggle"><input id="epochOffChk" type="checkbox"> <span data-i18n="epochOffLabel">エポックダイアログを表示しない</span></label>
+      <span id="countLabel"></span>
+    </div>
+    <div class="row legend" id="legend"></div>
+  </div>
+</div>
+
+<main id="mapArea">
+  <div id="stage"></div>
+
+  <button id="overviewBtn" type="button" class="map-btn" data-i18n="overviewBtn">全体へ戻る</button>
+
+  <div id="guideError" role="alert" hidden data-i18n="guideError">ガイドのデータが地図と一致しません</div>
+
+  <div id="edgeTag" hidden aria-hidden="true"></div>
+
+  <section id="intro" aria-label="導入" data-i18n-aria-label="introAria">
+    <p class="intro-title" aria-hidden="true" data-i18n="siteTitle">音楽の関連地図</p>
+    <p class="intro-copy" data-i18n="introCopy">人は師弟で、作品は様式でつながる。</p>
+    <p class="intro-sub" data-i18n="introSub">失われた技法は、線の断絶で見える。</p>
+    <div class="intro-actions">
+      <button id="introStartBtn" type="button" class="btn-primary" data-i18n="introStartBtn" disabled>12の音の弧を見る</button>
+      <button id="introExploreBtn" type="button" class="btn-secondary" data-i18n="introExploreBtn" disabled>自由に探索</button>
+    </div>
+  </section>
+
+  <section id="guidePanel" aria-label="ストーリーガイド" data-i18n-aria-label="guidePanelAria" hidden>
+    <div class="guide-stories" role="group" aria-label="ストーリー選択" data-i18n-aria-label="guideStoriesAria">
+      <span id="guideStepMeta" class="guide-step-meta"></span>
+    </div>
+    <div class="guide-body">
+      <h2 id="guideHeading" tabindex="-1"></h2>
+      <div class="guide-edge-row">
+        <span id="guidePair" class="guide-pair"></span>
+        <span id="guideTypeBadge" class="edge-badge"></span>
+      </div>
+      <p id="guideText" class="guide-text"></p>
+      <p id="guideBasis" class="guide-basis"></p>
+    </div>
+    <div class="guide-nav">
+      <button id="guidePrev" type="button" data-i18n="guidePrev">前へ</button>
+      <button id="guidePause" type="button" data-i18n="guidePause">一時停止</button>
+      <button id="guideNext" type="button" data-i18n="guideNext">次へ</button>
+      <button id="guideExit" type="button" data-i18n="guideExit">終了</button>
+    </div>
+  </section>
+
+  <aside id="detail">
+    <h2 data-i18n="detailDefaultTitle">ノードを選んでください</h2>
+    <p data-i18n="detailDefaultBody">球をクリックすると詳細が出ます。ドラッグで回転、ホイールで拡大縮小。</p>
+  </aside>
+</main>
+
+<div id="guideLive" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+<dialog id="aboutDialog" closedby="any" aria-labelledby="aboutTitle">
+  <h2 id="aboutTitle" data-i18n="aboutBtnLabel">この地図について</h2>
+  <p data-i18n="aboutBody1">音楽の人物・作品・技法・様式をノードに、関係をエッジに結んだ 3D 関連地図です。土台にはリズム・メロディ・ハーモニーの3要素を置きます。人物と人物は記録のある師弟だけを直接つなぎ、それ以外は様式を経由します。</p>
+  <p data-i18n-html="aboutBody2Html">エッジは関係の種別ごとに描き分けています：<strong>師弟</strong>（黄・太線）／<strong>制作</strong>（白）／<strong>発明</strong>（青緑）／<strong>確立</strong>（桃）／<strong>帰属</strong>（紫・破線）／<strong>系譜</strong>（青）／<strong>実現</strong>（橙）／<strong>可能にした</strong>（緑・破線）。</p>
+  <p class="note" data-i18n="aboutNote1">エッジは関係の年に到達し、かつ両端のノードが出現した後に表示されます。人物は生年、作品は完成年、技法は発明・実用化の年、様式は始まりの年で現れます。「推定」の年は文献照合前の候補です。</p>
+  <p class="note" data-i18n="aboutNote2">操作: 球をクリックすると詳細が出ます。ドラッグで回転、ホイールで拡大縮小、球をドラッグして離すとバネで戻ります。</p>
+  <form method="dialog" class="dialog-actions">
+    <button type="submit" class="btn-primary" data-i18n="closeBtn" autofocus>閉じる</button>
+  </form>
+</dialog>
+
+<dialog id="epochDialog" closedby="any" aria-labelledby="epochYear epochTitle">
+  <div class="epoch-body">
+    <p id="epochCount" class="epoch-count" hidden></p>
+    <p id="epochYear"></p>
+    <h2 id="epochTitle"></h2>
+    <p id="epochText" class="epoch"></p>
+    <p id="epochNobel" class="nobel" hidden></p>
+  </div>
+  <form method="dialog" class="dialog-actions">
+    <button id="epochAction" type="submit" class="btn-primary" data-i18n="epochContinue" autofocus>つづける</button>
+  </form>
+</dialog>
+
+<script type="module" src="engine/lang.js"></script>
+<script type="module" src="engine/app.js"></script>
+</body>
+</html>
