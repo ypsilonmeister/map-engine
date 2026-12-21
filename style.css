@@ -963,3 +963,7 @@ dialog#epochDialog .epoch-progress.is-held .epoch-progress-fill { opacity: .45; 
     transition: none !important;
   }
 }
+
+/* 統合ビューの地図チップ（#70 B2）。MAP_FILTER を宣言した地図だけ #mapChips が作られる */
+#mapChips .chip { cursor: pointer; font: inherit; }
+#mapChips .chip.active { outline: 2px solid var(--accent, #7cc4ff); outline-offset: 1px; }

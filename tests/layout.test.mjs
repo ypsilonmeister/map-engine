@@ -35,3 +35,20 @@ test('nine cluster centers retain the original golden-angle positions', () => {
   assert.deepEqual(spiralPoints(1), [{ x: 0, y: 1, z: 0 }]);
   assert.deepEqual(spiralPoints(0), []);
 });
+
+test('clusterCenters: scaleToFit で最大クラスタが収まるよう中心が広がる', async () => {
+  const { clusterCenters } = await import('../layout.js');
+  const counts = new Map([['a', 576], ['b', 10]]);
+  const plain = clusterCenters(['a', 'b'], counts);
+  const fitted = clusterCenters(['a', 'b'], counts, { scaleToFit: true });
+  const r = m => Math.hypot(m.get('a').x, m.get('a').y, m.get('a').z);
+  assert.ok(Math.abs(r(plain) - 52) < 1e-9);
+  assert.ok(r(fitted) > 52);
+});
+
+test('clusterCenters: scaleToFit なしでは半径そのまま、キーごとに中心が返る', async () => {
+  const { clusterCenters } = await import('../layout.js');
+  const c = clusterCenters(['x', 'y', 'z'], new Map([['x', 1], ['y', 1], ['z', 1]]));
+  assert.equal(c.size, 3);
+  for (const v of c.values()) assert.ok(Math.abs(Math.hypot(v.x, v.y, v.z) - 52) < 1e-9);
+});

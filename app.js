@@ -13,7 +13,8 @@ import {
   lineageNeedsFrame, lineageNodeFactor, lineageLevel, lineageEdgeAlphas, LINEAGE_EDGE_DIM, LINEAGE_EDGE_EMPHASIS_DIM, LINEAGE_STRINGS,
 } from './lineage.js';
 import * as CONFIG from '../config.js';
-import { presentGroups, spiralPoints } from './layout.js';
+import { presentGroups, spiralPoints, clusterCenters } from './layout.js';
+import { mapFilterEnabled, mapFilterCoefficients, mapFilterEdgeFactor, composeDimFactor, MAP_FILTER_STRINGS } from './unified_filter.js';
 import { resolveStartStory, resolveIntroHighlight } from './start_config.js';
 import { EDGE_DEFAULT, EDGE_DIMMED } from '../config.js';
 import { STORIES, findEdgesBetween, validateStories } from '../stories.js';
@@ -239,17 +240,30 @@ function invalidate() { scheduler.invalidate(); }
 
 // ---- レイアウト: 分野クラスタ中心は引き戻しの目標として球面上に置く ----
 const groupNames = presentGroups(Object.keys(GROUP_COLORS), data.nodes);
+// 統合ビュー（config の CLUSTER_KEY 宣言時）は、分野でなく所属（例: 地図）でクラスタ中心を作る
+const clusterKeyOf = n => (CONFIG.CLUSTER_KEY ? (n[CONFIG.CLUSTER_KEY] ?? n.group) : n.group);
 const groupCenter = new Map();
-const centers = spiralPoints(groupNames.length);
-groupNames.forEach((g, i) => {
-  if (GROUP_COLORS[g] == null || CONFIG.GROUP_LABELS[g] == null) {
-    console.warn('Missing group color or label:', g);
+{
+  const counts = new Map();
+  for (const n of data.nodes) {
+    const k = clusterKeyOf(n);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
   }
-  const { x, y, z } = centers[i];
-  groupCenter.set(g, new THREE.Vector3(x, y, z).multiplyScalar(52));
-});
+  const keys = CONFIG.CLUSTER_KEY ? [...counts.keys()] : groupNames;
+  const centers = clusterCenters(keys, counts, { scaleToFit: Boolean(CONFIG.CLUSTER_KEY) });
+  for (const [k, c] of centers) groupCenter.set(k, new THREE.Vector3(c.x, c.y, c.z));
+  if (!CONFIG.CLUSTER_KEY) {
+    for (const g of groupNames) {
+      if (GROUP_COLORS[g] == null || CONFIG.GROUP_LABELS[g] == null) {
+        console.warn('Missing group color or label:', g);
+      }
+    }
+  }
+}
 function computeStaticLayout() {
-  return staticLayout(data.nodes, groupCenter);
+  return CONFIG.CLUSTER_KEY
+    ? staticLayout(data.nodes, groupCenter, { keyOf: n => (groupCenter.has(clusterKeyOf(n)) ? clusterKeyOf(n) : null) })
+    : staticLayout(data.nodes, groupCenter);
 }
 const pos = new Map();
 let bakedStart = false;
@@ -266,9 +280,16 @@ let bakedStart = false;
   }
   for (const n of data.nodes) {
     const p = initial?.get(n.id);
-    pos.set(n.id, p
-      ? new THREE.Vector3(p.x, p.y, p.z)
-      : new THREE.Vector3().randomDirection().multiplyScalar(Math.random() * 3));
+    if (p) {
+      pos.set(n.id, new THREE.Vector3(p.x, p.y, p.z));
+    } else if (CONFIG.CLUSTER_KEY && groupCenter.has(clusterKeyOf(n))) {
+      // クラスタモードの初期配置は、自クラスタ中心の周りから始める
+      const c = groupCenter.get(clusterKeyOf(n));
+      const off = new THREE.Vector3().randomDirection().multiplyScalar(Math.random() * 3);
+      pos.set(n.id, new THREE.Vector3(c.x + off.x, c.y + off.y, c.z + off.z));
+    } else {
+      pos.set(n.id, new THREE.Vector3().randomDirection().multiplyScalar(Math.random() * 3));
+    }
   }
 }
 const vel = new Map(data.nodes.map(n => [n.id, new THREE.Vector3()]));
@@ -638,6 +659,44 @@ function lineageActive() { return lineageView !== null; }
 function focusIsEnabled() {
   return focusEnabled({ selectedId, guideActive: guideState.active, lineageActive: lineageActive() });
 }
+// 統合ビューの関係フィルター（#70 B2）。MAP_FILTER を宣言した地図だけチップが出る。
+// 未選択のときは filterCoef === null で、毎フレームの処理を持たない（#18 と同じ作法）
+const mapFilterDefs = Array.isArray(CONFIG.MAP_FILTER) ? CONFIG.MAP_FILTER : null;
+let filterMap = null;   // 選択中の地図キー（未選択は null）
+let filterCoef = null;  // ノードごとの係数表（選択変更時にだけ BFS で作る）
+let filterActive = false;
+function filterIsEnabled() {
+  return mapFilterEnabled({ selected: filterMap, lineageActive: lineageActive(), guideActive: guideState.active });
+}
+const mapChipsEl = (() => {
+  if (!mapFilterDefs?.length) return null;
+  const el = document.createElement('div');
+  el.className = 'row legend';
+  el.id = 'mapChips';
+  legend.parentNode.insertBefore(el, legend);
+  return el;
+})();
+function renderMapChips() {
+  if (!mapChipsEl) return;
+  mapChipsEl.innerHTML = '';
+  const mk = (id, label) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (filterMap === id ? ' active' : '');
+    b.textContent = label;
+    b.addEventListener('click', () => setFilterMap(filterMap === id ? null : id));
+    mapChipsEl.appendChild(b);
+  };
+  mk(null, tOr(lang, 'mapFilterAll', MAP_FILTER_STRINGS[lang].mapFilterAll));
+  for (const d of mapFilterDefs) mk(d.id, lang === 'en' ? (d.en ?? d.id) : (d.ja ?? d.id));
+}
+function setFilterMap(id) {
+  filterMap = id;
+  filterCoef = mapFilterCoefficients(data.nodes, data.edges, filterMap, CONFIG.CLUSTER_KEY ?? 'map');
+  renderMapChips();
+  invalidate();
+}
+renderMapChips();
 let focusKeep = null;  // 近傍に残すノード id の Set（無効なら null）
 let focusLevel = 0;    // 減光の度合い 0..1
 let focusActive = false; // 減光を掛ける状態（focusKeep あり = 選択中で有効）。フレーム冒頭で更新
@@ -2351,6 +2410,7 @@ onLangChange(nextLang => {
   labelStore.rebuild();
   fitCheckPending = true;
   renderLegend();
+  renderMapChips();
   updatePlayBtnUI();
   renderViewModeBtn();
   if (histEnabled) updateHistLabel();
@@ -2484,7 +2544,7 @@ function stepPhysics(dt, heat = 1) {
   let maxSp = 0;
   for (const n of activeNodes) {
     const p = pos.get(n.id), v = vel.get(n.id), f = force.get(n.id);
-    const c = groupCenter.get(n.group);
+    const c = groupCenter.get(clusterKeyOf(n));
     if (c) {
       f.x += (c.x - p.x) * PHYS.groupPull;
       f.y += (c.y - p.y) * PHYS.groupPull;
@@ -3077,7 +3137,7 @@ function updateLabels(focus, activeCur, W, H, dt) {
       .addScaledVector(_right, o.nudgeX * wpp)
       .addScaledVector(_up, -o.nudgeY * wpp);
     o.label.material.opacity = o.tag.opacity * rec.show;
-    if (focusActive || lineageView !== null) o.label.material.opacity *= o.tag.focus ?? 1;
+    if (focusActive || filterActive || lineageView !== null) o.label.material.opacity *= o.tag.focus ?? 1;
     o.label.visible = true;
   }
   return pending > 0;
@@ -3391,6 +3451,7 @@ frame = (rawDt, takeInvalidation) => {
     if (focusLevel !== prevLevel || focusNeedsFrame(focusLevel, enabled)) { dirty = true; perf.count('dirty.focusDim'); }
   }
   focusActive = focusKeep !== null;
+  filterActive = filterIsEnabled() && filterCoef !== null;
   if (pulseNeedsFrame(epochPulse, reducedMotion)) { dirty = true; perf.count('dirty.epochPulse'); }
   // 開花は配置の確定と、凍結時の fit アニメ終了の両方を待って始める
   if (bloomState.phase === 'waiting' && frozenOnce && camAnim?.type !== 'settle') {
@@ -3631,8 +3692,11 @@ frame = (rawDt, takeInvalidation) => {
           o.tag.focus = f;
           o.mesh.material.opacity *= f;
           if (o.glow) o.glow.material.opacity *= f;
-        } else if (focusActive) {
-          const focus = focusFactor(focusKeep, id, focusLevel);
+        } else if (focusActive || filterActive) {
+          const focus = composeDimFactor({
+            coef: filterActive ? filterCoef : null,
+            focusKeep: focusActive ? focusKeep : null, focusLevel, id,
+          });
           o.tag.focus = focus;
           o.mesh.material.opacity *= focus;
           if (o.glow) o.glow.material.opacity *= focus;
@@ -3681,8 +3745,9 @@ frame = (rawDt, takeInvalidation) => {
       : null;
     rec.lineageAlpha = lineageAlpha;
     const eo = edgeOverride(epochPulse, e.s, e.t, reducedMotion);
+    const baseDim = eo?.dim ?? rec.dim;
     edgeBatches.get(rec.type).setAlpha(rec.slot, lineageAlpha
-      ?? edgeAlphaOf(rec, edgeMode, eo?.dim ?? rec.dim, activeCur, passedPairs, eo?.pulse ?? 1));
+      ?? edgeAlphaOf(rec, edgeMode, filterActive ? baseDim * mapFilterEdgeFactor(filterCoef, e) : baseDim, activeCur, passedPairs, eo?.pulse ?? 1));
   }
   for (const batch of edgeBatches.values()) batch.flushAlphas();
   updateEdgeFlow(flowing, realDt);

@@ -144,11 +144,11 @@ const R2_A2 = 1 / (PLASTIC * PLASTIC);
  * @param centers Map<group, {x,y,z}>
  * @returns Map<id, {x,y,z}>
  */
-export function staticLayout(nodes, centers, { spacing = 7 } = {}) {
-  const keyOf = n => (centers.has(n.group) ? n.group : null);
+export function staticLayout(nodes, centers, { spacing = 7, keyOf = null } = {}) {
+  const key = keyOf ?? (n => (centers.has(n.group) ? n.group : null));
   const counts = new Map();
   for (const n of nodes) {
-    const k = keyOf(n);
+    const k = key(n);
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
   const pts = [...centers.keys()].filter(g => counts.has(g)).map(g => centers.get(g));
@@ -168,7 +168,7 @@ export function staticLayout(nodes, centers, { spacing = 7 } = {}) {
   const seen = new Map();
   const out = new Map();
   for (const n of nodes) {
-    const k = keyOf(n);
+    const k = key(n);
     const c0 = k === null ? { x: 0, y: 0, z: 0 } : centers.get(k);
     const c = { x: c0.x * scale, y: c0.y * scale, z: c0.z * scale };
     const count = counts.get(k);
