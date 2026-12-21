@@ -18,6 +18,7 @@ export const EDGE_STYLES = {
   '錨': { color: 0xffd166, opacity: 0.9, dash: null, guideWidth: 5, guideDash: null, lineStyle: 'solid' },
 };
 
+export const UI_CSS = 'ui.css'; // 時間表示を隠す地図側CSS（ui.css）
 export const STORAGE_KEY = 'meta-map:lang';
 
 export const EN_GUIDE_CHARS_PER_SEC = 16;

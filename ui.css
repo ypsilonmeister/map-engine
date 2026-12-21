@@ -1,0 +1,3 @@
+/* 地図の地図では時間表示を使わない: 地図ノードは全て2026年に集まり、
+   再生と年代スライダーに意味がないため、地図側CSSで隠す（Issue #49の仕組み）。 */
+#playBtn, #timeSlider, #timeLabel, #yearHist { display: none !important; }
