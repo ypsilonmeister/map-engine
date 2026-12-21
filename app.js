@@ -2195,6 +2195,15 @@ function crossMapLinkHtml(id) {
   const text = tOr(lang, 'crossMapLink', CROSS_MAP_STRINGS[lang].crossMapLink, link.label);
   return `<p class="cross-map-link"><a href="${escHtml(link.url)}">${escHtml(text)}</a></p>`;
 }
+const SOURCE_LINK_STRINGS = Object.freeze({
+  ja: Object.freeze({ sourceLink: '一次資料（論文・公式）を読む →' }),
+  en: Object.freeze({ sourceLink: 'Read the primary source →' }),
+});
+function sourceLinkHtml(n) {
+  if (!n.link) return '';
+  const text = tOr(lang, 'sourceLink', SOURCE_LINK_STRINGS[lang].sourceLink);
+  return `<p class="cross-map-link"><a href="${escHtml(n.link)}" target="_blank" rel="noopener">${escHtml(text)}</a></p>`;
+}
 function renderDetail(n) {
   const nt = nodeText(lang, n);
   const rel = data.edges.filter(e => e.s === n.id || e.t === n.id)
@@ -2215,6 +2224,7 @@ function renderDetail(n) {
     <p>${escHtml(t(lang, 'detailFieldLine', nt.field, groupDisplayName(lang, n.group)))}<br>
     ${escHtml(t(lang, 'detailYearLine', yearLabel, conf))}<br>${nt.source ? escHtml(t(lang, 'detailSourceLine', nt.source, n.id)) : `ID: ${escHtml(n.id)}`}</p>
     ${crossMapLinkHtml(n.id)}
+    ${sourceLinkHtml(n)}
     ${lineageButtonShown(n.id) ? `<button type="button" id="lineageBtn" aria-pressed="${lineageView !== null}">${escHtml(tOr(lang, 'lineageBtn', LINEAGE_STRINGS[lang].lineageBtn))}</button>` : ''}
     <p>${escHtml(t(lang, 'detailRelHeading', Boolean(rel)))}</p><ul>${rel}</ul>
     <div id="wikiSection" class="wiki"></div>`;
