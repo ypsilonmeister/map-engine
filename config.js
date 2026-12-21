@@ -40,8 +40,6 @@ export const STRINGS = {
     typeFilterLabel: '種別フィルタ:',
     typeAnchor: '錨',
     sourceLink: 'リンク先を開く →',
-    typeAnchor: 'Anchor',
-    sourceLink: 'Open the link →',
     typeFilterAll: 'すべて',
     typeMentorship: '師弟',
     typeDerivation: '派生',
@@ -104,6 +102,8 @@ export const STRINGS = {
     timeSliderAria: 'Timeline position',
     settingsBtn: 'Display settings',
     typeFilterLabel: 'Relation filter:',
+    typeAnchor: 'Anchor',
+    sourceLink: 'Open the link →',
     typeFilterAll: 'All',
     typeMentorship: 'Mentorship',
     typeDerivation: 'Derivation',
@@ -154,6 +154,7 @@ export const STRINGS = {
 };
 
 export const TYPE_LABELS = {
+  '錨': { ja: '錨', en: 'Anchor' },
   '系譜': { ja: '系譜', en: 'Lineage' },
   '派生': { ja: '派生', en: 'Derivation' },
   '借用': { ja: '借用', en: 'Borrowing' },
@@ -164,6 +165,10 @@ export const TYPE_LABELS = {
 };
 
 export const GROUP_LABELS = {
+  '地図': { ja: '地図', en: 'Maps' },
+  '概念': { ja: '概念', en: 'Concepts' },
+  '様式': { ja: '様式', en: 'Styles' },
+  '書物': { ja: '書物', en: 'Books' },
   '系統・言語': { ja: '系統・言語', en: 'Families & Languages' },
   '音韻': { ja: '音韻', en: 'Phonology' },
   '文法': { ja: '文法', en: 'Grammar' },
