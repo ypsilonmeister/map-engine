@@ -1,0 +1,19 @@
+{
+  "default_group": "クラシック",
+  "field_to_group": {
+    "理論": "理論",
+    "クラシック": "クラシック",
+    "ジャズ": "ジャズ",
+    "ポップス": "ポップス",
+    "民族・伝統": "民族・伝統",
+    "電子音楽": "電子音楽"
+  },
+  "field_en": {
+    "理論": "Theory & Elements",
+    "クラシック": "Classical",
+    "ジャズ": "Jazz",
+    "ポップス": "Pop & Rock",
+    "民族・伝統": "Folk & Traditional",
+    "電子音楽": "Electronic"
+  }
+}
