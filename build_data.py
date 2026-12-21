@@ -186,6 +186,7 @@ def main():
                 "step": step_of(r["出所W番号"]),
                 "wiki": (r.get("wiki") or "").strip() or None,
                 "wiki_en": (r.get("wiki_en") or "").strip() or None,
+                "link": (r.get("link") or "").strip() or None,
                 "field_en": FIELD_EN.get((r["分野"] or "").strip()),
                 "name_en": (r.get("name_en") or "").strip() or None,
                 "epoch": (r.get("epoch") or "").strip() or None,
