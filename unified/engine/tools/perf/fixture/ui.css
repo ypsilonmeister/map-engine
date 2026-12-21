@@ -1,6 +1,0 @@
-/* 地図側 UI CSS のサンプル（Issue #49）: 変数の再定義だけでボタンなどの色が変わる */
-:root {
-  --accent: #e0457b;
-  --accent-rgb: 224, 69, 123;
-  --on-accent: #ffffff;
-}
