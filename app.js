@@ -13,8 +13,8 @@ import {
   lineageNeedsFrame, lineageNodeFactor, lineageLevel, lineageEdgeAlphas, LINEAGE_EDGE_DIM, LINEAGE_EDGE_EMPHASIS_DIM, LINEAGE_STRINGS,
 } from './lineage.js';
 import * as CONFIG from '../config.js';
-import { presentGroups, spiralPoints, clusterCenters } from './layout.js';
-import { mapFilterEnabled, mapFilterCoefficients, mapFilterEdgeFactor, composeDimFactor, MAP_FILTER_STRINGS } from './unified_filter.js';
+import { presentGroups, spiralPoints, clusterCenters, CLUSTER_SPACING } from './layout.js';
+import { mapFilterEnabled, mapFilterCoefficients, mapFilterEdgeFactor, composeDimFactor, legendGroupDimmed, MAP_FILTER_STRINGS } from './unified_filter.js';
 import { resolveStartStory, resolveIntroHighlight } from './start_config.js';
 import { EDGE_DEFAULT, EDGE_DIMMED } from '../config.js';
 import { STORIES, findEdgesBetween, validateStories } from '../stories.js';
@@ -250,7 +250,7 @@ const groupCenter = new Map();
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
   const keys = CONFIG.CLUSTER_KEY ? [...counts.keys()] : groupNames;
-  const centers = clusterCenters(keys, counts, { scaleToFit: Boolean(CONFIG.CLUSTER_KEY) });
+  const centers = clusterCenters(keys, counts, { scaleToFit: Boolean(CONFIG.CLUSTER_KEY), spacing: CONFIG.CLUSTER_KEY ? CLUSTER_SPACING : 7 });
   for (const [k, c] of centers) groupCenter.set(k, new THREE.Vector3(c.x, c.y, c.z));
   if (!CONFIG.CLUSTER_KEY) {
     for (const g of groupNames) {
@@ -614,21 +614,50 @@ const flowOwners = []; // 粒の添字 → { s, t }
 
 // ---- 凡例 ----
 const legend = document.getElementById('legend');
+let legendFilterCoef = null; // 統合フィルターの係数表の写し（凡例の淡く表示用。renderLegend が先に走るためここで宣言）
+function legendGroupChip(g) {
+  const col = GROUP_COLORS[g] ?? 0xffffff;
+  const s = document.createElement('span');
+  s.className = 'chip' + (legendGroupDimmed(legendFilterCoef, data.nodes, g) ? ' dim' : '');
+  s.innerHTML = `<span class="sw" style="background:${hexColor(col)}"></span>${escHtml(groupDisplayName(lang, g))}`;
+  return s;
+}
+function legendEdgeChip(typeKey, st) {
+  const s = document.createElement('span');
+  s.className = 'chip';
+  const cls = st.lineStyle === 'dotted' ? 'ln dot' : (st.lineStyle === 'dashed' ? 'ln dash' : 'ln');
+  s.innerHTML = `<span class="${cls}" style="border-top-color:${hexColor(st.color)}"></span>${escHtml(typeLabel(lang, typeKey))}`;
+  return s;
+}
+function legendSectionLabel(text) {
+  const s = document.createElement('span');
+  s.className = 'legend-map';
+  s.textContent = text;
+  return s;
+}
 function renderLegend() {
   legend.innerHTML = '';
-  for (const g of groupNames) {
-    const col = GROUP_COLORS[g] ?? 0xffffff;
-    const s = document.createElement('span');
-    s.className = 'chip';
-    s.innerHTML = `<span class="sw" style="background:${hexColor(col)}"></span>${escHtml(groupDisplayName(lang, g))}`;
-    legend.appendChild(s);
+  const defs = Array.isArray(CONFIG.MAP_FILTER) ? CONFIG.MAP_FILTER : null;
+  if (defs?.length) {
+    // 統合モード（B3）: 分野チップを地図ごとの節に分け、辺種別は共通節に1つ
+    const groupsByMap = new Map();
+    for (const n of data.nodes) {
+      if (!groupsByMap.has(n.map)) groupsByMap.set(n.map, []);
+      const arr = groupsByMap.get(n.map);
+      if (!arr.includes(n.group)) arr.push(n.group);
+    }
+    for (const d of defs) {
+      const gs = groupsByMap.get(d.id) ?? [];
+      if (!gs.length) continue;
+      legend.appendChild(legendSectionLabel(lang === 'en' ? (d.en ?? d.id) : (d.ja ?? d.id)));
+      for (const g of gs) legend.appendChild(legendGroupChip(g));
+    }
+    legend.appendChild(legendSectionLabel(tOr(lang, 'legendEdges', MAP_FILTER_STRINGS[lang].legendEdges)));
+  } else {
+    for (const g of groupNames) legend.appendChild(legendGroupChip(g));
   }
   for (const [typeKey, st] of Object.entries(EDGE_STYLES)) {
-    const s = document.createElement('span');
-    s.className = 'chip';
-    const cls = st.lineStyle === 'dotted' ? 'ln dot' : (st.lineStyle === 'dashed' ? 'ln dash' : 'ln');
-    s.innerHTML = `<span class="${cls}" style="border-top-color:${hexColor(st.color)}"></span>${escHtml(typeLabel(lang, typeKey))}`;
-    legend.appendChild(s);
+    legend.appendChild(legendEdgeChip(typeKey, st));
   }
 }
 renderLegend();
@@ -693,10 +722,36 @@ function renderMapChips() {
 function setFilterMap(id) {
   filterMap = id;
   filterCoef = mapFilterCoefficients(data.nodes, data.edges, filterMap, CONFIG.CLUSTER_KEY ?? 'map');
+  legendFilterCoef = filterCoef;
   renderMapChips();
+  renderLegend();
   invalidate();
 }
 renderMapChips();
+// 凡例トグル（B3）: 統合モードのときだけ出し、凡例は既定で閉じる
+const legendToggleEl = (() => {
+  if (!mapFilterDefs?.length) return null;
+  legend.style.display = 'none';
+  const row = document.createElement('div');
+  row.className = 'row legend';
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'chip';
+  b.id = 'legendToggle';
+  b.setAttribute('aria-expanded', 'false');
+  b.addEventListener('click', () => {
+    const open = legend.style.display !== 'none';
+    legend.style.display = open ? 'none' : '';
+    b.setAttribute('aria-expanded', String(!open));
+  });
+  row.appendChild(b);
+  legend.parentNode.insertBefore(row, legend);
+  return b;
+})();
+function renderLegendToggle() {
+  if (legendToggleEl) legendToggleEl.textContent = tOr(lang, 'legendToggle', MAP_FILTER_STRINGS[lang].legendToggle);
+}
+renderLegendToggle();
 let focusKeep = null;  // 近傍に残すノード id の Set（無効なら null）
 let focusLevel = 0;    // 減光の度合い 0..1
 let focusActive = false; // 減光を掛ける状態（focusKeep あり = 選択中で有効）。フレーム冒頭で更新
@@ -2411,6 +2466,7 @@ onLangChange(nextLang => {
   fitCheckPending = true;
   renderLegend();
   renderMapChips();
+  renderLegendToggle();
   updatePlayBtnUI();
   renderViewModeBtn();
   if (histEnabled) updateHistLabel();
