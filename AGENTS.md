@@ -22,8 +22,11 @@
 - `nodes_merged.csv` / `edges_merged.csv` — データ本体
 - `config.js` — 種別・分野のラベル、色、文言（必須項目は後述）
 - `stories.js` — ガイドのストーリー定義
-- `index.html` — エンジンのものを土台に、タイトルと og を差し替える
+- `index.html` — 既存地図のものを土台に、タイトルと og を差し替える（エンジンrepoに index.html は無い）
 - `map_config.json` / `palette.json` — 配置モードと色
+- `og.png` — index.html の og:image が指す共有用画像
+- `data.json` — build_data.py の生成物（コミットして配信する）
+- `.github/workflows/ci.yml` — 既存地図のものをコピー（stories 照合を含む）
 - `engine/` — このrepo（map-engine）への git submodule
 
 ## データの形式
@@ -44,7 +47,8 @@ edges_merged.csv の列:
 - `GROUP_LABELS` / `GROUP_COLORS` — 分野のラベルと色。分野もすべて含めること
 - `EDGE_STYLES` — 種別ごとの線の色・太さ・破線
 - `STRINGS`（ja / en）— 画面文言。**index.html の data-i18n キーと過不足なく一致させること**（片方だけ変えると起動に失敗します）
-- `STORAGE_KEY` / `PLAY_STEP` / `LINEAGE_TYPES`（「系譜をたどる」でたどる辺種別）/ `EDGE_DEFAULT` / `EDGE_DIMMED`
+- `CONF_LABELS` — 年確度のラベル（ja / en）。エンジンが名前で import するので、欠けると起動自体に失敗します
+- `STORAGE_KEY` / `PLAY_STEP` / `EN_GUIDE_CHARS_PER_SEC` / `LINEAGE_TYPES`（「系譜をたどる」でたどる辺種別）/ `EDGE_DEFAULT` / `EDGE_DIMMED`
 - 任意: `UI_CSS`（地図側CSSで見た目を上書き）、`BACKGROUND_TEXTURE`、`CROSS_MAP_LINKS` と `CROSS_MAP_NAMES`（他地図のノードへのリンク）、`INTRO_HIGHLIGHT_NODE` / `START_STORY`
 
 ## ビルドと検証
