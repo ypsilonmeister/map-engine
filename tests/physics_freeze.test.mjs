@@ -7,6 +7,7 @@ import {
   needsAnotherFrame,
   createFrameScheduler,
   staticLayout,
+  bakedPositions,
   reducedPlacement,
   writeSegment,
   createPerf,
@@ -422,4 +423,26 @@ test('reducedPlacement: 同じ基点を使う多数の未収束ノードは重�
   for (const p of placed) assert.ok(Math.hypot(p.x + 60, p.y, p.z) <= 6 * Math.cbrt(40) + 1e-9);
   // 収束済みは動かさない
   for (const id of settled) assert.ok(!r.moves.has(id));
+});
+
+test('bakedPositions: 全ノードに有限の座標があれば Map を返す', () => {
+  const m = bakedPositions([{ id: 'A', x: 1, y: -2, z: 3.5 }, { id: 'B', x: 0, y: 0, z: 0 }]);
+  assert.equal(m.size, 2);
+  assert.deepEqual(m.get('A'), { x: 1, y: -2, z: 3.5 });
+});
+
+test('bakedPositions: 1件でも座標が欠ければ null', () => {
+  assert.equal(bakedPositions([{ id: 'A', x: 1, y: 2, z: 3 }, { id: 'B', x: 1, y: 2 }]), null);
+});
+
+test('bakedPositions: 非数値・非有限の座標があれば null', () => {
+  assert.equal(bakedPositions([{ id: 'A', x: NaN, y: 0, z: 0 }]), null);
+  assert.equal(bakedPositions([{ id: 'A', x: Infinity, y: 0, z: 0 }]), null);
+  assert.equal(bakedPositions([{ id: 'A', x: '1', y: 0, z: 0 }]), null);
+});
+
+test('bakedPositions: 空・非配列は null', () => {
+  assert.equal(bakedPositions([]), null);
+  assert.equal(bakedPositions(null), null);
+  assert.equal(bakedPositions(undefined), null);
 });

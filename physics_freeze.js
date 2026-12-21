@@ -336,3 +336,22 @@ export function createPerf(enabled, now = () => 0, { speedHistory = 600 } = {}) 
     },
   };
 }
+
+/**
+ * 焼き込み座標（統合ビュー試作B1）: 全ノードが有限の x/y/z を持つときだけ、
+ * その座標を初期配置として返す。1件でも欠ける・非数値があれば null を返し、
+ * 呼び出し側は従来の初期配置（静止配置／原点付近）へフォールバックする。
+ * 座標はビルド側で物理を収束まで回して焼き込んだもの（data.json の任意項目）。
+ *
+ * @param nodes [{ id, x?, y?, z? }]
+ * @returns Map<id, {x,y,z}> | null
+ */
+export function bakedPositions(nodes) {
+  if (!Array.isArray(nodes) || nodes.length === 0) return null;
+  const out = new Map();
+  for (const n of nodes) {
+    if (!n || !Number.isFinite(n.x) || !Number.isFinite(n.y) || !Number.isFinite(n.z)) return null;
+    out.set(n.id, { x: n.x, y: n.y, z: n.z });
+  }
+  return out;
+}
