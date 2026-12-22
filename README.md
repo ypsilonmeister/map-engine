@@ -10,6 +10,8 @@
 - map_style.js: 色・線種の受け渡し（実体は config.js）
 - stories_lib.js: ストーリー検証（各地図の stories.js はデータのみ）
 - build_data.py: CSV → data.json 生成（CWD の map_config.json を読む。各地図側の palette.json を検証し、分野色・線種色・材質名を data.json の palette として埋め込む）。データ整合性も検証し、ノードIDの重複・エッジ端点の欠落・自己ループ・重複エッジはビルドを止め、完全孤立ノードと時間矛盾（関係年が両端の年の早い方より前）は警告する
+- cross_map.js / common_nodes.js: 地図間リンク（手書き）と、共通ノードの機械判定
+- tools/list_common_nodes.mjs: 地図の data.json どうしの共通ノード一覧
 - tools/validate_stories.mjs: 地図側 CI から stories.js と data.json の照合を行う検証ツール（実行時の検証と同じ関数で判定する）
 - physics_freeze.js: 物理の収束凍結・オンデマンド描画の予約・動きを減らす設定の静止配置・辺バッファ更新・計測カウンタ（純関数）
 - edge_batch.js / edge_style.js: 辺を「種別 × 細線／太線」の LineSegments2 に束ね、辺ごとの不透明度を属性で持つ
@@ -177,6 +179,15 @@ export const LINEAGE_TYPES = ['系譜', '師弟'];
 直近の窓（10 サンプル以上かつ 1 秒以上）の p95 が 25ms を超えたら 1 段下げ、18ms 未満が 8 秒続いたら 1 段上げます。切り替え間隔は 2 秒以上で、上げてすぐ下がると次の上げの待ちは倍（最大 64 秒）になります。最下段まで下げても p95 が（下げる途中の最大値と比べて）10% 以上改善しなければ（CPU 律速や 30fps 固定の端末）段階 0 に戻し、60 秒、120 秒の間隔をおいて再試行します。3 回効かなければ、そのページ表示中は下げません。静止中は描画しないので段階は変わりません。
 
 演出を段階に結びつけるときは、`quality_auto.js` の `QUALITY_TIERS` に列を足し、`app.js` の `applyQuality` で `quality.settings` の値を反映します。実効設定が同じになる段階は自動で畳まれます。
+
+## 地図間ワープ（共通ノード）
+
+地図の `config.js` に `export const CROSS_MAP_PEERS = ['<相手地図の slug>', ...]` を置くと、相手地図にも同じノードがある場合に、詳細カードへ「○○で見る →」のリンクを出します。飛び先は `#node=<ID>` で、そのノードが選択された状態で開きます。表示名は `CROSS_MAP_NAMES`（未登録なら slug）です。宣言しない地図と、共通ノードのないノードの表示は変わりません。
+
+- 相手の公開 `data.json` は、最初にノードを選んだときに読みます。読めなかった地図のリンクは出さず、次の選択で取り直します。
+- 判定は `common_nodes.js` です。キーは `wiki` 列（日本語版 Wikipedia の記事名か記事URL）で、同じ記事名のノードのうち同じIDのもの、同じIDが無ければ両地図で1つずつのときだけ結びます。`wiki` が空のノードは対象外です。
+- 手書きの `CROSS_MAP_LINKS` がある相手地図については、手書きだけを出します。
+- 判定結果の一覧: `node tools/list_common_nodes.mjs <slug>=<data.json> <slug>=<data.json> ...`
 
 ## 開発時の確認
 

@@ -1,0 +1,31 @@
+{
+ "nodes": [
+  {
+   "id": "SAME",
+   "wiki": "記事A"
+  },
+  {
+   "id": "STYLE",
+   "wiki": "記事B"
+  },
+  {
+   "id": "BETA_ID",
+   "wiki": "記事C"
+  },
+  {
+   "id": "AMBIG_X",
+   "wiki": "記事D"
+  },
+  {
+   "id": "URL_OTHER",
+   "wiki": "記事 E"
+  },
+  {
+   "id": "EN_URL",
+   "wiki": "https://en.wikipedia.org/wiki/F"
+  },
+  {
+   "id": "NO_WIKI"
+  }
+ ]
+}

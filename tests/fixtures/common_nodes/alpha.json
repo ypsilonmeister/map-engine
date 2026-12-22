@@ -1,0 +1,43 @@
+{
+ "nodes": [
+  {
+   "id": "SAME",
+   "wiki": "記事A"
+  },
+  {
+   "id": "STYLE",
+   "wiki": "記事B"
+  },
+  {
+   "id": "BUILDING",
+   "wiki": "記事B"
+  },
+  {
+   "id": "ALPHA_ID",
+   "wiki": "記事C"
+  },
+  {
+   "id": "AMBIG_1",
+   "wiki": "記事D"
+  },
+  {
+   "id": "AMBIG_2",
+   "wiki": "記事D"
+  },
+  {
+   "id": "URL_FORM",
+   "wiki": "https://ja.wikipedia.org/wiki/%E8%A8%98%E4%BA%8B_E"
+  },
+  {
+   "id": "EN_URL",
+   "wiki": "https://en.wikipedia.org/wiki/F"
+  },
+  {
+   "id": "NO_WIKI"
+  },
+  {
+   "id": "ONLY_ALPHA",
+   "wiki": "記事G"
+  }
+ ]
+}
