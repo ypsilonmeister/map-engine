@@ -70,6 +70,10 @@ import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } 
 import { CROSS_MAP_STRINGS, reduceFragment, resolveCrossMapLink } from './cross_map.js';
 import { SOURCE_LINK_STRINGS } from './source_link.js';
 import {
+  EDGE_PICK, tolerancePx, nodeGuardPx, clipSegmentNear, nodeBlocks, pickEdge, edgePickable, basisView,
+} from './edge_pick.js';
+import { createEdgeCard, EDGE_CARD_STRINGS } from './edge_card.js';
+import {
   STORAGE_KEY,
   t,
   tOr,
@@ -78,6 +82,7 @@ import {
   confLabel,
   nodeText,
   edgeBasis,
+  sourceLabel,
   localizeStories,
 } from './i18n.js';
 
@@ -681,6 +686,8 @@ const playIconEl = playBtn.querySelector('.play-icon');
 const playTextEl = playBtn.querySelector('.play-text');
 let playing = false;
 let selectedId = null;
+let selectedEdge = null; // 証拠票を出している辺（edgeObjs の要素）。ノードの選択とは排他
+let selectedEdgeAtTop = false;
 // フォーカス減光（#18）。未選択のときは focusKeep === null / focusLevel === 0 で、毎フレームの処理を持たない。
 // 系譜の道（#10）の表示中は系譜が優先される（減光と光点フローは lineageActive() で止まる）
 let lineageOn = false;        // トグルの状態
@@ -842,6 +849,8 @@ function applyTime({ suppressSpawn = false } = {}) {
     o.dim = dim;
   }
   for (const rec of edgeObjs) rec.timeVisible = edgeVisible(rec.edge);
+  // 年代・種別の絞り込みで線が消えたら、証拠票も閉じる
+  if (selectedEdge && !selectedEdge.timeVisible) dropEdgeSelection();
   // 系譜の集合だけをここで決める。経過秒で変わる値は描画ループで毎フレーム求める
   if (lineageOn && selectedId !== null && lineageTypes) {
     const result = lineagePaths(selectedId, edgeObjs.filter(r => r.timeVisible).map(r => r.edge), lineageTypes,
@@ -852,7 +861,8 @@ function applyTime({ suppressSpawn = false } = {}) {
   }
   for (const n of data.nodes) {
     const id = n.id;
-    nodeObjs.get(id).neighbor = lineageView ? lineageView.result.nodes.has(id) : Boolean(nbrs?.has(id));
+    nodeObjs.get(id).neighbor = lineageView ? lineageView.result.nodes.has(id)
+      : Boolean(nbrs?.has(id) || id === selectedEdge?.edge.s || id === selectedEdge?.edge.t);
   }
   focusKeep = focusKeepSet(selectedId, data.edges, focusIsEnabled());
   for (const rec of edgeObjs) {
@@ -863,6 +873,7 @@ function applyTime({ suppressSpawn = false } = {}) {
       dim = LINEAGE_EDGE_DIM;
       rec.lineage = lineageView.result.edges.has(e);
     } else if (selectedId) dim = (e.s === selectedId || e.t === selectedId) ? 1.5 : 0.06;
+    else if (selectedEdge) dim = rec === selectedEdge ? EDGE_PICK.selectedDim : EDGE_PICK.othersDim;
     rec.dim = dim;
   }
   syncLineageBtn();
@@ -1016,6 +1027,7 @@ epochEvents.on(ev => {
   });
   epochLabelSnap = true;
   if (epochPulse !== null && lineageOn) endLineage();
+  if (epochPulse !== null && selectedEdge) { dropEdgeSelection(); applyTime({ suppressSpawn: true }); }
   invalidate();
 });
 let epochCard = null;
@@ -1611,7 +1623,7 @@ function jumpToBin(k) {
     restoredYear: false, reduced: reducedMotion,
   };
   histLastJump = jump;
-  if (selectedId) clearSelection();
+  if (selectedId || selectedEdge) clearSelection();
   // ビン内に年で隠れているノードがあれば、年スライダーを戻す
   if (bin.yearMax > currentYear()) {
     setPlayYear(Number(slider.max));
@@ -1896,6 +1908,7 @@ function renderGuideUI() {
 function startGuide(storyId, triggerEl) {
   if (!storiesValid || !startStoryId) return;
   dismissIntro();
+  if (selectedEdge) { dropEdgeSelection(); applyTime({ suppressSpawn: true }); }
   // エポック表示中にガイドを始めたら、エポックのバッチは畳む（物語を重ねない）
   if (epochDialog.open) {
     epochQueue.length = 0;
@@ -2296,10 +2309,12 @@ async function loadWiki(n) {
 // ---- クリックで詳細＋選択ハイライト ----
 const ray = new THREE.Raycaster();
 let downX = 0, downY = 0;
+let downPointerType = 'mouse'; // click イベントに pointerType が無いブラウザ向け
 renderer.domElement.addEventListener('pointerdown', ev => {
   dismissIntro();
   if (ev.isPrimary) {
     downX = ev.clientX; downY = ev.clientY;
+    downPointerType = ev.pointerType;
   }
 });
 renderer.domElement.addEventListener('wheel', dismissIntro, { passive: true });
@@ -2400,6 +2415,7 @@ detail.addEventListener('click', ev => {
   if (sheetGeom.shown && sheetGrip(ev.target)) moveSheet('tap');
 });
 function clearSelection() {
+  dropEdgeSelection();
   endLineage({ apply: false });
   selectedId = null;
   wikiSeq++;
@@ -2412,12 +2428,82 @@ function clearSelection() {
 renderer.domElement.addEventListener('click', ev => {
   if (guideState.active) return; // ガイド中は選択・解除とも無効
   if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
+  // ノードの判定を常に先にする。球に当たらなかったときだけ線を調べる
   const picked = pickNode(ev);
-  if (!picked) { clearHistHighlight(); clearSelection(); return; }
-  selectNode(picked);
+  if (picked) { selectNode(picked); return; }
+  const rec = pickEdgeAt(ev, ev.pointerType || downPointerType);
+  clearHistHighlight();
+  if (rec) selectEdge(rec, ev.clientY);
+  else clearSelection();
 });
+
+// ---- 線の証拠票（#24） ----
+const edgeCard = createEdgeCard(mapArea, {
+  onClose: () => clearSelection(),
+});
+function pickEdgeAt(ev, pointerType) {
+  // エポック表示中は選択の強調を使わないので、線も選ばない
+  if (epochPulse !== null) return null;
+  const r = renderer.domElement.getBoundingClientRect();
+  const point = { x: ev.clientX - r.left, y: ev.clientY - r.top };
+  camera.updateMatrixWorld();
+  const toView = id => pos.get(id).clone().applyMatrix4(camera.matrixWorldInverse);
+  const toScreen = v => {
+    const q = new THREE.Vector3(v.x, v.y, v.z).applyMatrix4(camera.projectionMatrix);
+    return { x: (q.x + 1) * r.width / 2, y: (1 - q.y) * r.height / 2 };
+  };
+  const circles = [];
+  for (const [id, o] of nodeObjs) {
+    if (!(o.appear > 0.3 && o.group.visible)) continue;
+    const v = toView(id);
+    if (v.z > -camera.near) continue;
+    circles.push({ ...toScreen(v), r: worldRadiusToPx(o.mesh.scale.x, -v.z, r.height) });
+  }
+  if (nodeBlocks(point, circles, nodeGuardPx(pointerType))) return null;
+  const segments = [];
+  for (const rec of edgeObjs) {
+    if (!rec.timeVisible) continue;
+    const alpha = Math.max(...edgeBatches.get(rec.type).layers.map(layer => layer.alpha.array[rec.slot]));
+    if (!edgePickable(alpha, EDGE_STYLES[rec.type].opacity * EDGE_NORMAL_ALPHA_SCALE)) continue;
+    const clipped = clipSegmentNear(toView(rec.edge.s), toView(rec.edge.t), camera.near);
+    if (clipped) segments.push({ a: toScreen(clipped[0]), b: toScreen(clipped[1]), item: rec });
+  }
+  return pickEdge(segments, point, tolerancePx(pointerType));
+}
+function renderEdgeCard() {
+  const e = selectedEdge.edge;
+  const name = id => nodeText(lang, byId.get(id)).name || id;
+  styleEdgeBadge(edgeCard.badge, e.type);
+  edgeCard.show({
+    from: name(e.s),
+    to: name(e.t),
+    basis: basisView(edgeBasis(lang, e), e.basis),
+    source: sourceLabel(lang, e.source),
+  }, (key, ...args) => tOr(lang, key, EDGE_CARD_STRINGS[lang][key], ...args), { atTop: selectedEdgeAtTop });
+}
+// 状態と札だけを片付ける。線の太さは呼び出し側の applyTime() が戻す
+function dropEdgeSelection() {
+  if (!selectedEdge) return;
+  selectedEdge = null;
+  edgeCard.hide();
+}
+function selectEdge(rec, clientY) {
+  if (selectedId !== null) clearSelection();
+  selectedEdge = rec;
+  const area = mapArea.getBoundingClientRect();
+  selectedEdgeAtTop = clientY > area.top + area.height / 2;
+  renderEdgeCard();
+  applyTime({ suppressSpawn: true });
+}
+window.addEventListener('keydown', ev => {
+  if (ev.key !== 'Escape' || !selectedEdge || aboutDialog.open || epochDialog.open) return;
+  ev.preventDefault();
+  clearSelection();
+});
+
 function selectNode(n) {
   clearHistHighlight();
+  dropEdgeSelection();
   if (lineageOn) {
     if (n.id !== selectedId) {
       if (hasLineageEdge(n.id, data.edges, lineageTypes)) {
@@ -2480,6 +2566,7 @@ onLangChange(nextLang => {
   } else {
     renderDetailDefault();
   }
+  if (selectedEdge) renderEdgeCard();
   if (guideState.active) {
     guideState = { ...guideState, elapsed: 0 };
     renderGuideUI();
@@ -2979,6 +3066,9 @@ if (engineDebug) {
     },
     focusLevel() { return focusLevel; },
     frameNo() { return frameNo; },
+    selectedEdge() {
+      return selectedEdge && { s: selectedEdge.edge.s, t: selectedEdge.edge.t };
+    },
     select(id) {
       const n = byId.get(id);
       if (n && !guideState.active) selectNode(n);
