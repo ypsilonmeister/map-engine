@@ -2507,7 +2507,7 @@ function pickEdgeAt(ev, pointerType) {
   const segments = [];
   for (const rec of edgeObjs) {
     if (!rec.timeVisible) continue;
-    const alpha = Math.max(...edgeBatches.get(rec.type).layers.map(layer => layer.alpha.array[rec.slot]));
+    const alpha = Math.max(...edgeBatches.get(rec.batchKey).layers.map(layer => layer.alpha.array[rec.slot]));
     if (!edgePickable(alpha, EDGE_STYLES[rec.type].opacity * EDGE_NORMAL_ALPHA_SCALE)) continue;
     const clipped = clipSegmentNear(toView(rec.edge.s), toView(rec.edge.t), camera.near);
     if (clipped) segments.push({ a: toScreen(clipped[0]), b: toScreen(clipped[1]), item: rec });
