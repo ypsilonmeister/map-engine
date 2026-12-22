@@ -79,6 +79,9 @@ import { CROSS_MAP_STRINGS, reduceFragment, resolveCrossMapLink } from './cross_
 import { createCommonNodeLoader, peerSlugs, resolveCommonLinks } from './common_nodes.js';
 import { SOURCE_LINK_STRINGS } from './source_link.js';
 import {
+  POSTER_STRINGS, buildLegendSections, yearRange, posterScale, layoutPoster, drawPosterOps, posterFileName,
+} from './poster.js';
+import {
   EDGE_PICK, tolerancePx, nodeGuardPx, clipSegmentNear, nodeBlocks, pickEdge, edgePickable, basisView,
 } from './edge_pick.js';
 import { createEdgeCard, EDGE_CARD_STRINGS } from './edge_card.js';
@@ -417,7 +420,7 @@ function setupBackgroundTexture() {
         + `background-repeat:repeat;opacity:${cfg.opacity}`;
       stage.insertBefore(layer, renderer.domElement);
       renderer.domElement.style.position = 'relative';
-      Object.assign(bgTexture, { layer, tile: cfg.tile, opacity: cfg.opacity, width, height });
+      Object.assign(bgTexture, { layer, blob, tile: cfg.tile, opacity: cfg.opacity, width, height });
     })
     .catch(err => console.warn('BACKGROUND_TEXTURE not used:', err.message));
 }
@@ -656,18 +659,32 @@ const flowOwners = []; // 粒の添字 → { s, t }
 // ---- 凡例 ----
 const legend = document.getElementById('legend');
 let legendFilterCoef = null; // 統合フィルターの係数表の写し（凡例の淡く表示用。renderLegend が先に走るためここで宣言）
-function legendGroupChip(g) {
-  const col = GROUP_COLORS[g] ?? 0xffffff;
-  const s = document.createElement('span');
-  s.className = 'chip' + (legendGroupDimmed(legendFilterCoef, data.nodes, g) ? ' dim' : '');
-  s.innerHTML = `<span class="sw" style="background:${hexColor(col)}"></span>${escHtml(groupDisplayName(lang, g))}`;
-  return s;
+function legendGroupItem(g) {
+  return {
+    kind: 'group', label: groupDisplayName(lang, g), color: hexColor(GROUP_COLORS[g] ?? 0xffffff),
+    dim: legendGroupDimmed(legendFilterCoef, data.nodes, g),
+  };
 }
-function legendEdgeChip(typeKey, st) {
+function legendEdgeItem(typeKey, st) {
+  return { kind: 'edge', label: typeLabel(lang, typeKey), color: hexColor(st.color), lineStyle: st.lineStyle };
+}
+// 画面の凡例と書き出し（ポスター）が共有する内容。統合モード（B3）では分野を地図ごとの節に分ける
+function legendSections() {
+  return buildLegendSections({
+    mapDefs: Array.isArray(CONFIG.MAP_FILTER) ? CONFIG.MAP_FILTER : null,
+    nodes: data.nodes, groupNames, edgeStyles: EDGE_STYLES, lang,
+    edgesLabel: tOr(lang, 'legendEdges', MAP_FILTER_STRINGS[lang].legendEdges),
+    groupItem: legendGroupItem, edgeItem: legendEdgeItem,
+  });
+}
+function legendChip(item) {
   const s = document.createElement('span');
-  s.className = 'chip';
-  const cls = st.lineStyle === 'dotted' ? 'ln dot' : (st.lineStyle === 'dashed' ? 'ln dash' : 'ln');
-  s.innerHTML = `<span class="${cls}" style="border-top-color:${hexColor(st.color)}"></span>${escHtml(typeLabel(lang, typeKey))}`;
+  s.className = 'chip' + (item.dim ? ' dim' : '');
+  const cls = item.lineStyle === 'dotted' ? 'ln dot' : (item.lineStyle === 'dashed' ? 'ln dash' : 'ln');
+  const mark = item.kind === 'edge'
+    ? `<span class="${cls}" style="border-top-color:${item.color}"></span>`
+    : `<span class="sw" style="background:${item.color}"></span>`;
+  s.innerHTML = mark + escHtml(item.label);
   return s;
 }
 function legendSectionLabel(text) {
@@ -685,27 +702,9 @@ function legendShapeChip({ shape, label, other }) {
 }
 function renderLegend() {
   legend.innerHTML = '';
-  const defs = Array.isArray(CONFIG.MAP_FILTER) ? CONFIG.MAP_FILTER : null;
-  if (defs?.length) {
-    // 統合モード（B3）: 分野チップを地図ごとの節に分け、辺種別は共通節に1つ
-    const groupsByMap = new Map();
-    for (const n of data.nodes) {
-      if (!groupsByMap.has(n.map)) groupsByMap.set(n.map, []);
-      const arr = groupsByMap.get(n.map);
-      if (!arr.includes(n.group)) arr.push(n.group);
-    }
-    for (const d of defs) {
-      const gs = groupsByMap.get(d.id) ?? [];
-      if (!gs.length) continue;
-      legend.appendChild(legendSectionLabel(lang === 'en' ? (d.en ?? d.id) : (d.ja ?? d.id)));
-      for (const g of gs) legend.appendChild(legendGroupChip(g));
-    }
-    legend.appendChild(legendSectionLabel(tOr(lang, 'legendEdges', MAP_FILTER_STRINGS[lang].legendEdges)));
-  } else {
-    for (const g of groupNames) legend.appendChild(legendGroupChip(g));
-  }
-  for (const [typeKey, st] of Object.entries(EDGE_STYLES)) {
-    legend.appendChild(legendEdgeChip(typeKey, st));
+  for (const section of legendSections()) {
+    if (section.label) legend.appendChild(legendSectionLabel(section.label));
+    for (const item of section.items) legend.appendChild(legendChip(item));
   }
   const shapeRows = shapeLegendRows(typeShapes, nodeShapes, lang);
   if (shapeRows.length) {
@@ -2612,6 +2611,124 @@ renderer.domElement.addEventListener('pointerleave', () => { hoverPointer = null
 renderer.domElement.addEventListener('pointercancel', () => { hoverPointer = null; pointerButtons = 0; invalidate(); });
 
 updatePlayBtnUI();
+// ---- ポスター書き出し（Issue #28） ----
+// index.html を変えずに済むよう、ボタンは地図領域へ足す（ガイド中は #controls が inert になる）
+const posterBtn = document.createElement('button');
+posterBtn.type = 'button';
+posterBtn.id = 'posterBtn';
+posterBtn.className = 'map-btn';
+mapArea.appendChild(posterBtn);
+const posterText = (key, ...args) => tOr(lang, key, POSTER_STRINGS[lang][key], ...args);
+function renderPosterBtn() {
+  posterBtn.textContent = posterText('posterBtn');
+  posterBtn.setAttribute('aria-label', posterText('posterBtnAria'));
+}
+renderPosterBtn();
+
+// ガイド中の辺の札は DOM なので、出ていれば同じ位置へ描き写す
+function drawPosterEdgeTag(ctx) {
+  if (edgeTagEl.hidden) return;
+  const w = edgeTagEl.offsetWidth, h = edgeTagEl.offsetHeight;
+  const x = parseFloat(edgeTagEl.style.left), y = parseFloat(edgeTagEl.style.top);
+  if (!(w > 0 && Number.isFinite(x) && Number.isFinite(y))) return;
+  const css = getComputedStyle(edgeTagEl);
+  ctx.fillStyle = css.backgroundColor;
+  ctx.strokeStyle = css.borderTopColor;
+  ctx.lineWidth = 2;
+  ctx.setLineDash(css.borderTopStyle === 'dashed' ? [4, 3] : css.borderTopStyle === 'dotted' ? [2, 2] : []);
+  ctx.beginPath();
+  ctx.roundRect(x - w / 2 + 1, y - h / 2 + 1, w - 2, h - 2, h / 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = css.color;
+  ctx.font = `${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(edgeTagEl.textContent, x, y);
+}
+
+// 現在の状態を合成したキャンバスを作る。WebGL は倍率を上げて1回描き、写し取ったら元の倍率で描き直す。
+// 同じタスク内で戻すので、途中の状態は画面に出ない。
+async function composePoster() {
+  // 消失中に描くと地図の欠けた画像になるので、失敗として扱う
+  if (renderer.getContext().isContextLost()) throw new Error('WebGL context lost');
+  const bgImage = bgTexture.blob ? await createImageBitmap(bgTexture.blob) : null;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const mapW = Math.max(stage.clientWidth, 1), mapH = Math.max(stage.clientHeight, 1);
+  const mapName = t(lang, 'docTitle');
+  const range = yearRange(data.nodes.map(n => n.year), currentYear(), y => (y === START_YEAR ? timeLabelText(y, lang) : formatYear(y, lang)));
+  const layout = layoutPoster({
+    mapW, mapH,
+    title: t(lang, 'siteTitle'),
+    mapName: posterText('posterMapName', mapName),
+    yearText: posterText('posterYearRange', range.from, range.to),
+    sections: legendSections(),
+    measure: (text, font) => { ctx.font = font; return ctx.measureText(text).width; },
+  });
+  const scale = posterScale({
+    mapW, mapH, width: layout.width, height: layout.height, maxSide: renderer.capabilities.maxTextureSize,
+  });
+  canvas.width = Math.floor(layout.width * scale);
+  canvas.height = Math.floor(layout.height * scale);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = hexColor(THEME.background);
+  ctx.fillRect(0, 0, layout.width, layout.height);
+
+  const { map } = layout;
+  ctx.save();
+  ctx.translate(map.x, map.y);
+  ctx.beginPath();
+  ctx.rect(0, 0, map.w, map.h);
+  ctx.clip();
+  if (bgImage) {
+    const pattern = ctx.createPattern(bgImage, 'repeat');
+    pattern.setTransform(new DOMMatrix().scale(bgTexture.tile / bgImage.width, bgTexture.tile / bgImage.height));
+    ctx.globalAlpha = bgTexture.opacity;
+    ctx.fillStyle = pattern;
+    ctx.fillRect(0, 0, map.w, map.h);
+    ctx.globalAlpha = 1;
+    bgImage.close();
+  }
+  const screenRatio = renderer.getPixelRatio();
+  try {
+    renderer.setPixelRatio(scale);
+    renderer.render(scene, camera);
+    ctx.drawImage(renderer.domElement, 0, 0, map.w, map.h);
+  } finally {
+    renderer.setPixelRatio(screenRatio);
+    renderer.render(scene, camera);
+    prevRendered = false; // 書き出しにかかった時間を描画品質の自動調整に数えない
+  }
+  drawPosterEdgeTag(ctx);
+  ctx.restore();
+  drawPosterOps(ctx, layout.ops);
+  return { canvas, scale, fileName: posterFileName(mapName, range.to) };
+}
+
+let posterBusy = false;
+async function exportPoster() {
+  if (posterBusy) return;
+  posterBusy = true;
+  try {
+    const { canvas, fileName } = await composePoster();
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('toBlob returned null');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  } catch (err) {
+    console.error('Poster export failed:', err);
+    window.alert(posterText('posterError'));
+  } finally {
+    posterBusy = false;
+  }
+}
+posterBtn.addEventListener('click', exportPoster);
+// ---- ポスター書き出しここまで ----
+
 setupSlider();
 renderViewModeBtn();
 
@@ -2626,6 +2743,7 @@ onLangChange(nextLang => {
   renderLegendToggle();
   updatePlayBtnUI();
   renderViewModeBtn();
+  renderPosterBtn();
   renderStateUi();
   if (histEnabled) updateHistLabel();
   applyTime({ suppressSpawn: true }); // ラベル差し替えの再描画もここで要求される
