@@ -12,6 +12,7 @@
 - build_data.py: CSV → data.json 生成（CWD の map_config.json を読む。各地図側の palette.json を検証し、分野色・線種色・材質名を data.json の palette として埋め込む）。データ整合性も検証し、ノードIDの重複・エッジ端点の欠落・自己ループ・重複エッジはビルドを止め、完全孤立ノードと時間矛盾（関係年が両端の年の早い方より前）は警告する
 - tools/validate_stories.mjs: 地図側 CI から stories.js と data.json の照合を行う検証ツール（実行時の検証と同じ関数で判定する）
 - physics_freeze.js: 物理の収束凍結・オンデマンド描画の予約・動きを減らす設定の静止配置・辺バッファ更新・計測カウンタ（純関数）
+- physics_sim.js: 力の計算と積分・局所密度に応じた適応斥力・初期配置のシード付き乱数（DOM / three.js 非依存）。オフラインの計測は `node tools/perf/adaptive_sim.mjs <地図ディレクトリ>...`
 - edge_batch.js / edge_style.js: 辺を「種別 × 細線／太線」の LineSegments2 に束ね、辺ごとの不透明度を属性で持つ
 - label_layout.js: ラベルの間引き（衝突判定・画面端への寄せ）とテクスチャの枠
 - bloom.js: 導入演出「年代順の開花」の時刻表と状態（純関数）
