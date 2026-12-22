@@ -5,7 +5,8 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LABEL, LABEL_MIN_OPACITY, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
 import { GROUP_COLORS, EDGE_STYLES, THEME, hexColor, applyPalette, applyTheme } from './map_style.js';
-import { createEdgeBatch } from './edge_batch.js';
+import { createEdgeBatch, applyBrokenShader } from './edge_batch.js';
+import { resolveBrokenEdges } from './broken_edges.js';
 import { edgeAlphas, EDGE_WIDTH_DEFAULT, resolveNormalAlphaScale } from './edge_style.js';
 import { layoutLabels, createLabelStore, labelScale, labelTier, createReleaseMemory, createLineageLabelMemory, forcesSearchHits, TIER } from './label_layout.js';
 import {
@@ -43,6 +44,9 @@ import { EDGE_FLOW, flowEdges, writeFlow, advanceFlow, flowNeedsFrame } from './
 import { eraNodeColors } from './era_shade.js';
 import { resolveMaterial } from './node_material.js';
 import {
+  NODE_SHAPES, FACE_TILT, SHAPE_STRINGS, resolveTypeShapes, assignShapes, shapeLegendRows, shapeIcon, pickSphere,
+} from './node_shape.js';
+import {
   resolveBackgroundTexture, loadTextureImage, gpuBytes, bgTextureEnabled,
 } from './background_texture.js';
 import { resolveUiCss, uiCssEnabled, attachUiCss } from './ui_css.js';
@@ -51,6 +55,10 @@ import {
   HIST, HIST_STRINGS, histBinCount, yearHistogram, binAtX, centroid, histVisible, easeOutCubic,
 } from './year_hist.js';
 import { getLang, onLangChange } from './lang.js';
+import {
+  STATE_STRINGS, BOOKMARK_NAME_MAX, makeState, parseStateFragment, buildStateUrl, restoreView, restoreYear,
+  bookmarkStorageKey, parseBookmarks, normalizeBookmarkName, addBookmark, removeBookmark,
+} from './state_url.js';
 import {
   FREEZE,
   coolingHeat,
@@ -71,6 +79,10 @@ import { CROSS_MAP_STRINGS, reduceFragment, resolveCrossMapLink } from './cross_
 import { createCommonNodeLoader, peerSlugs, resolveCommonLinks } from './common_nodes.js';
 import { SOURCE_LINK_STRINGS } from './source_link.js';
 import {
+  EDGE_PICK, tolerancePx, nodeGuardPx, clipSegmentNear, nodeBlocks, pickEdge, edgePickable, basisView,
+} from './edge_pick.js';
+import { createEdgeCard, EDGE_CARD_STRINGS } from './edge_card.js';
+import {
   STORAGE_KEY,
   t,
   tOr,
@@ -79,6 +91,7 @@ import {
   confLabel,
   nodeText,
   edgeBasis,
+  sourceLabel,
   localizeStories,
 } from './i18n.js';
 
@@ -361,6 +374,8 @@ guideLine.renderOrder = 1;
 guideLine.visible = false;
 scene.add(guideLine);
 let guideLineType = null;
+// 断絶の辺が主役のときに差し替える材質（初めて必要になったときに作る）
+let guideBrokenMat = null;
 
 // ライティング（立体感）
 scene.add(new THREE.AmbientLight(0x8899bb, 0.55));
@@ -487,6 +502,16 @@ const nodeObjs = new Map();
 const sphereKey = ([w, h]) => `${w}x${h}`;
 const sphereGeos = new Map(QUALITY_TIERS.map(q => [sphereKey(q.sphere), new THREE.SphereGeometry(1, ...q.sphere)]));
 const sphereGeo = sphereGeos.get(sphereKey(quality.settings.sphere));
+// ノードの形（Issue #27。割り当ては地図側 config.js の TYPE_SHAPES / NODE_TYPE_OF。宣言が無ければ全部球）
+const typeShapes = resolveTypeShapes(CONFIG.TYPE_SHAPES, CONFIG.NODE_TYPE_OF);
+for (const w of typeShapes.warnings) console.warn(w);
+const { shapes: nodeShapes, failure: shapeFailure } = assignShapes(data.nodes, typeShapes);
+if (shapeFailure) console.warn(shapeFailure);
+const shapeGeos = new Map(Object.entries(NODE_SHAPES)
+  .filter(([, d]) => d.geometry)
+  .map(([name, d]) => [name, new THREE[d.geometry](...d.args)]));
+const faceTilt = new THREE.Quaternion().setFromEuler(new THREE.Euler(FACE_TILT.x, FACE_TILT.y, 0));
+const faceMeshes = []; // カメラに向ける平たい形
 for (const n of data.nodes) {
   const deg = degree.get(n.id) ?? 0;
   const baseR = 1.0 + Math.sqrt(deg) * 0.5;
@@ -498,7 +523,9 @@ for (const n of data.nodes) {
     emissive: color, emissiveIntensity: 0.22, transparent: true, opacity: 0,
   });
   mat.emissive.multiplyScalar(material.emissive);
-  const m = new THREE.Mesh(sphereGeo, mat);
+  const { shape } = nodeShapes.get(n.id);
+  const m = new THREE.Mesh(shapeGeos.get(shape) ?? sphereGeo, mat);
+  if (NODE_SHAPES[shape].faceCamera) faceMeshes.push(m);
   m.scale.setScalar(0.0001);
   m.userData.node = n;
   grp.add(m);
@@ -519,7 +546,7 @@ for (const n of data.nodes) {
   grp.visible = false;
   scene.add(grp);
   nodeObjs.set(n.id, {
-    group: grp, mesh: m, label, glow, baseR, deg, major: isMajor(deg, n.group),
+    group: grp, mesh: m, shape, label, glow, baseR, deg, major: isMajor(deg, n.group),
     appear: 0, timeVisible: false, dim: 1, spawnLeft: 0, searchHit: false, neighbor: false,
     // 次の描画でのラベルの希望（高さ・不透明度・層）と、画面端への寄せ量（px）
     tag: { y: baseR + 1.5, opacity: 0, tier: TIER.normal }, nudgeX: 0, nudgeY: 0,
@@ -563,25 +590,32 @@ scene.add(contextDots);
 const EDGE_WIDTH = { ...EDGE_WIDTH_DEFAULT, ...CONFIG.EDGE_WIDTH };
 const EDGE_NORMAL_ALPHA_SCALE = resolveNormalAlphaScale(CONFIG.EDGE_NORMAL_ALPHA_SCALE);
 const edgeType = e => (EDGE_STYLES[e.type] ? e.type : EDGE_DEFAULT);
-const edgeCounts = new Map();
+// 断絶の淵（#25）。config が宣言した辺だけを別のバッチに分ける。?broken=off で無効
+const brokenResolved = resolveBrokenEdges(CONFIG.BROKEN_EDGES, data.edges);
+for (const w of brokenResolved.warnings) console.warn(w);
+const brokenEdges = new Set(new URLSearchParams(location.search).get('broken') === 'off' ? [] : brokenResolved.edges);
+const batchSpecs = new Map(); // バッチのキー → { type, broken, count }
 const edgeObjs = data.edges.map(e => {
   const type = edgeType(e);
-  const slot = edgeCounts.get(type) ?? 0;
-  edgeCounts.set(type, slot + 1);
-  return { edge: e, type, slot, appear: 0, timeVisible: false, dim: 1 };
+  const broken = brokenEdges.has(e);
+  const batchKey = JSON.stringify([type, broken]);
+  if (!batchSpecs.has(batchKey)) batchSpecs.set(batchKey, { type, broken, count: 0 });
+  const slot = batchSpecs.get(batchKey).count++;
+  return { edge: e, type, batchKey, slot, appear: 0, timeVisible: false, dim: 1 };
 });
 const edgeBatches = new Map();
 {
   const resolution = new THREE.Vector2(Math.max(stage.clientWidth, 1), Math.max(stage.clientHeight, 1));
-  for (const [type, count] of edgeCounts) {
+  for (const [batchKey, { type, broken, count }] of batchSpecs) {
     const style = EDGE_STYLES[type];
-    const batch = createEdgeBatch({ count, style, widths: EDGE_WIDTH, resolution });
-    edgeBatches.set(type, batch);
+    const batch = createEdgeBatch({ count, style, widths: EDGE_WIDTH, resolution,
+      broken: broken ? { reduced: reducedMotion } : null });
+    edgeBatches.set(batchKey, batch);
     for (const layer of batch.layers) scene.add(layer.mesh);
-    if (style.dash) perf.count('lineDistanceAlloc');
+    if (style.dash && !broken) perf.count('lineDistanceAlloc');
   }
   for (const rec of edgeObjs) {
-    edgeBatches.get(rec.type).write(rec.slot, pos.get(rec.edge.s), pos.get(rec.edge.t));
+    edgeBatches.get(rec.batchKey).write(rec.slot, pos.get(rec.edge.s), pos.get(rec.edge.t));
   }
   for (const batch of edgeBatches.values()) batch.flushPositions();
 }
@@ -613,7 +647,7 @@ flowDots.frustumCulled = false;
 flowDots.visible = false;
 scene.add(flowDots);
 // 粒の色は辺の種別色を白へ半分寄せる
-const flowTint = new Map([...edgeBatches.keys()].map(type =>
+const flowTint = new Map([...new Set(edgeObjs.map(r => r.type))].map(type =>
   [type, new THREE.Color(EDGE_STYLES[type].color).lerp(new THREE.Color(0xffffff), 0.5)]));
 let flowState = { selectedId: null, tau: 0 };
 let flowCount = 0;
@@ -642,6 +676,13 @@ function legendSectionLabel(text) {
   s.textContent = text;
   return s;
 }
+function legendShapeChip({ shape, label, other }) {
+  const s = document.createElement('span');
+  s.className = 'chip shape';
+  const text = other ? tOr(lang, 'legendShapeOther', label) : label;
+  s.innerHTML = `${shapeIcon(shape)}${escHtml(text)}`;
+  return s;
+}
 function renderLegend() {
   legend.innerHTML = '';
   const defs = Array.isArray(CONFIG.MAP_FILTER) ? CONFIG.MAP_FILTER : null;
@@ -666,6 +707,11 @@ function renderLegend() {
   for (const [typeKey, st] of Object.entries(EDGE_STYLES)) {
     legend.appendChild(legendEdgeChip(typeKey, st));
   }
+  const shapeRows = shapeLegendRows(typeShapes, nodeShapes, lang);
+  if (shapeRows.length) {
+    legend.appendChild(legendSectionLabel(tOr(lang, 'legendShapes', SHAPE_STRINGS[lang].legendShapes)));
+    for (const row of shapeRows) legend.appendChild(legendShapeChip(row));
+  }
 }
 renderLegend();
 
@@ -682,6 +728,8 @@ const playIconEl = playBtn.querySelector('.play-icon');
 const playTextEl = playBtn.querySelector('.play-text');
 let playing = false;
 let selectedId = null;
+let selectedEdge = null; // 証拠票を出している辺（edgeObjs の要素）。ノードの選択とは排他
+let selectedEdgeAtTop = false;
 // フォーカス減光（#18）。未選択のときは focusKeep === null / focusLevel === 0 で、毎フレームの処理を持たない。
 // 系譜の道（#10）の表示中は系譜が優先される（減光と光点フローは lineageActive() で止まる）
 let lineageOn = false;        // トグルの状態
@@ -843,6 +891,8 @@ function applyTime({ suppressSpawn = false } = {}) {
     o.dim = dim;
   }
   for (const rec of edgeObjs) rec.timeVisible = edgeVisible(rec.edge);
+  // 年代・種別の絞り込みで線が消えたら、証拠票も閉じる
+  if (selectedEdge && !selectedEdge.timeVisible) dropEdgeSelection();
   // 系譜の集合だけをここで決める。経過秒で変わる値は描画ループで毎フレーム求める
   if (lineageOn && selectedId !== null && lineageTypes) {
     const result = lineagePaths(selectedId, edgeObjs.filter(r => r.timeVisible).map(r => r.edge), lineageTypes,
@@ -853,7 +903,8 @@ function applyTime({ suppressSpawn = false } = {}) {
   }
   for (const n of data.nodes) {
     const id = n.id;
-    nodeObjs.get(id).neighbor = lineageView ? lineageView.result.nodes.has(id) : Boolean(nbrs?.has(id));
+    nodeObjs.get(id).neighbor = lineageView ? lineageView.result.nodes.has(id)
+      : Boolean(nbrs?.has(id) || id === selectedEdge?.edge.s || id === selectedEdge?.edge.t);
   }
   focusKeep = focusKeepSet(selectedId, data.edges, focusIsEnabled());
   for (const rec of edgeObjs) {
@@ -864,6 +915,7 @@ function applyTime({ suppressSpawn = false } = {}) {
       dim = LINEAGE_EDGE_DIM;
       rec.lineage = lineageView.result.edges.has(e);
     } else if (selectedId) dim = (e.s === selectedId || e.t === selectedId) ? 1.5 : 0.06;
+    else if (selectedEdge) dim = rec === selectedEdge ? EDGE_PICK.selectedDim : EDGE_PICK.othersDim;
     rec.dim = dim;
   }
   syncLineageBtn();
@@ -1017,6 +1069,7 @@ epochEvents.on(ev => {
   });
   epochLabelSnap = true;
   if (epochPulse !== null && lineageOn) endLineage();
+  if (epochPulse !== null && selectedEdge) { dropEdgeSelection(); applyTime({ suppressSpawn: true }); }
   invalidate();
 });
 let epochCard = null;
@@ -1198,7 +1251,7 @@ playBtn.addEventListener('click', () => {
 });
 let tickCount = 0;
 setInterval(() => {
-  if (!playing || guideState.active || epochQueue.length > 0 || aboutDialog.open) return;
+  if (!playing || guideState.active || epochQueue.length > 0 || aboutDialog.open || bookmarkDialog.open) return;
   tickCount++;
   const min = Number(slider.min);
   const max = Number(slider.max);
@@ -1612,7 +1665,7 @@ function jumpToBin(k) {
     restoredYear: false, reduced: reducedMotion,
   };
   histLastJump = jump;
-  if (selectedId) clearSelection();
+  if (selectedId || selectedEdge) clearSelection();
   // ビン内に年で隠れているノードがあれば、年スライダーを戻す
   if (bin.yearMax > currentYear()) {
     setPlayYear(Number(slider.max));
@@ -1897,6 +1950,7 @@ function renderGuideUI() {
 function startGuide(storyId, triggerEl) {
   if (!storiesValid || !startStoryId) return;
   dismissIntro();
+  if (selectedEdge) { dropEdgeSelection(); applyTime({ suppressSpawn: true }); }
   // エポック表示中にガイドを始めたら、エポックのバッチは畳む（物語を重ねない）
   if (epochDialog.open) {
     epochQueue.length = 0;
@@ -2078,7 +2132,7 @@ guideExit.addEventListener('click', exitGuide);
 
 // 系譜の表示中だけ Esc で解除する（エポックのダイアログ・年代ヒストグラムの Esc とは表示が排他）
 window.addEventListener('keydown', ev => {
-  if (ev.key !== 'Escape' || lineageView === null || guideState.active) return;
+  if (ev.key !== 'Escape' || lineageView === null || guideState.active || bookmarkDialog.open) return;
   ev.preventDefault();
   endLineage({ snap: true });
 });
@@ -2134,6 +2188,7 @@ function resize() {
   renderer.setSize(w, h);
   camera.aspect = w / h;
   guideLineMat.resolution.set(w, h);
+  guideBrokenMat?.resolution.set(w, h);
   for (const batch of edgeBatches.values()) {
     for (const layer of batch.layers) layer.mat.resolution.set(w, h);
   }
@@ -2297,10 +2352,12 @@ async function loadWiki(n) {
 // ---- クリックで詳細＋選択ハイライト ----
 const ray = new THREE.Raycaster();
 let downX = 0, downY = 0;
+let downPointerType = 'mouse'; // click イベントに pointerType が無いブラウザ向け
 renderer.domElement.addEventListener('pointerdown', ev => {
   dismissIntro();
   if (ev.isPrimary) {
     downX = ev.clientX; downY = ev.clientY;
+    downPointerType = ev.pointerType;
   }
 });
 renderer.domElement.addEventListener('wheel', dismissIntro, { passive: true });
@@ -2310,9 +2367,11 @@ function pickNode(ev) {
   const p = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1,
                               -((ev.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(p, camera);
-  const hits = ray.intersectObjects(
-    [...nodeObjs.values()].filter(o => o.appear > 0.3 && o.group.visible).map(o => o.mesh));
-  return hits.length ? hits[0].object.userData.node : null;
+  // 判定は形に依らず、いま描いている大きさの球で行う
+  const hit = pickSphere(ray.ray.origin, ray.ray.direction,
+    [...nodeObjs.values()].filter(o => o.appear > 0.3 && o.group.visible && o.mesh.visible)
+      .map(o => ({ center: o.group.position, radius: o.mesh.scale.x, node: o.mesh.userData.node })));
+  return hit ? hit.node : null;
 }
 // 地図間リンク（#59）。CROSS_MAP_LINKS / CROSS_MAP_NAMES は任意宣言。リンクが無いノードは空文字を返すだけ。
 function crossMapLinkHtml(id) {
@@ -2425,6 +2484,7 @@ detail.addEventListener('click', ev => {
   if (sheetGeom.shown && sheetGrip(ev.target)) moveSheet('tap');
 });
 function clearSelection() {
+  dropEdgeSelection();
   endLineage({ apply: false });
   selectedId = null;
   wikiSeq++;
@@ -2437,12 +2497,82 @@ function clearSelection() {
 renderer.domElement.addEventListener('click', ev => {
   if (guideState.active) return; // ガイド中は選択・解除とも無効
   if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
+  // ノードの判定を常に先にする。球に当たらなかったときだけ線を調べる
   const picked = pickNode(ev);
-  if (!picked) { clearHistHighlight(); clearSelection(); return; }
-  selectNode(picked);
+  if (picked) { selectNode(picked); return; }
+  const rec = pickEdgeAt(ev, ev.pointerType || downPointerType);
+  clearHistHighlight();
+  if (rec) selectEdge(rec, ev.clientY);
+  else clearSelection();
 });
+
+// ---- 線の証拠票（#24） ----
+const edgeCard = createEdgeCard(mapArea, {
+  onClose: () => clearSelection(),
+});
+function pickEdgeAt(ev, pointerType) {
+  // エポック表示中は選択の強調を使わないので、線も選ばない
+  if (epochPulse !== null) return null;
+  const r = renderer.domElement.getBoundingClientRect();
+  const point = { x: ev.clientX - r.left, y: ev.clientY - r.top };
+  camera.updateMatrixWorld();
+  const toView = id => pos.get(id).clone().applyMatrix4(camera.matrixWorldInverse);
+  const toScreen = v => {
+    const q = new THREE.Vector3(v.x, v.y, v.z).applyMatrix4(camera.projectionMatrix);
+    return { x: (q.x + 1) * r.width / 2, y: (1 - q.y) * r.height / 2 };
+  };
+  const circles = [];
+  for (const [id, o] of nodeObjs) {
+    if (!(o.appear > 0.3 && o.group.visible)) continue;
+    const v = toView(id);
+    if (v.z > -camera.near) continue;
+    circles.push({ ...toScreen(v), r: worldRadiusToPx(o.mesh.scale.x, -v.z, r.height) });
+  }
+  if (nodeBlocks(point, circles, nodeGuardPx(pointerType))) return null;
+  const segments = [];
+  for (const rec of edgeObjs) {
+    if (!rec.timeVisible) continue;
+    const alpha = Math.max(...edgeBatches.get(rec.batchKey).layers.map(layer => layer.alpha.array[rec.slot]));
+    if (!edgePickable(alpha, EDGE_STYLES[rec.type].opacity * EDGE_NORMAL_ALPHA_SCALE)) continue;
+    const clipped = clipSegmentNear(toView(rec.edge.s), toView(rec.edge.t), camera.near);
+    if (clipped) segments.push({ a: toScreen(clipped[0]), b: toScreen(clipped[1]), item: rec });
+  }
+  return pickEdge(segments, point, tolerancePx(pointerType));
+}
+function renderEdgeCard() {
+  const e = selectedEdge.edge;
+  const name = id => nodeText(lang, byId.get(id)).name || id;
+  styleEdgeBadge(edgeCard.badge, e.type);
+  edgeCard.show({
+    from: name(e.s),
+    to: name(e.t),
+    basis: basisView(edgeBasis(lang, e), e.basis),
+    source: sourceLabel(lang, e.source),
+  }, (key, ...args) => tOr(lang, key, EDGE_CARD_STRINGS[lang][key], ...args), { atTop: selectedEdgeAtTop });
+}
+// 状態と札だけを片付ける。線の太さは呼び出し側の applyTime() が戻す
+function dropEdgeSelection() {
+  if (!selectedEdge) return;
+  selectedEdge = null;
+  edgeCard.hide();
+}
+function selectEdge(rec, clientY) {
+  if (selectedId !== null) clearSelection();
+  selectedEdge = rec;
+  const area = mapArea.getBoundingClientRect();
+  selectedEdgeAtTop = clientY > area.top + area.height / 2;
+  renderEdgeCard();
+  applyTime({ suppressSpawn: true });
+}
+window.addEventListener('keydown', ev => {
+  if (ev.key !== 'Escape' || !selectedEdge || aboutDialog.open || epochDialog.open) return;
+  ev.preventDefault();
+  clearSelection();
+});
+
 function selectNode(n) {
   clearHistHighlight();
+  dropEdgeSelection();
   if (lineageOn) {
     if (n.id !== selectedId) {
       if (hasLineageEdge(n.id, data.edges, lineageTypes)) {
@@ -2496,6 +2626,7 @@ onLangChange(nextLang => {
   renderLegendToggle();
   updatePlayBtnUI();
   renderViewModeBtn();
+  renderStateUi();
   if (histEnabled) updateHistLabel();
   applyTime({ suppressSpawn: true }); // ラベル差し替えの再描画もここで要求される
   if (selectedId && byId.has(selectedId)) {
@@ -2505,6 +2636,7 @@ onLangChange(nextLang => {
   } else {
     renderDetailDefault();
   }
+  if (selectedEdge) renderEdgeCard();
   if (guideState.active) {
     guideState = { ...guideState, elapsed: 0 };
     renderGuideUI();
@@ -2554,6 +2686,7 @@ function freezePhysics() {
     if (controls.autoRotate) autoRotateFade = { elapsed: 0 };
   }
   fitOnFreeze();
+  settleViewState();
 }
 // 物理の再開：連続時間をリセットし、通常時のみ凍結を解除してフレームを要求する。
 // 出現やリリースで設定した速度は消さない。
@@ -2670,7 +2803,7 @@ function syncPositions() {
   for (const rec of edgeObjs) {
     const e = rec.edge;
     if (!_changedIds.has(e.s) && !_changedIds.has(e.t)) continue;
-    edgeBatches.get(rec.type).write(rec.slot, pos.get(e.s), pos.get(e.t));
+    edgeBatches.get(rec.batchKey).write(rec.slot, pos.get(e.s), pos.get(e.t));
   }
   for (const batch of edgeBatches.values()) {
     const uploaded = batch.flushPositions();
@@ -2696,6 +2829,9 @@ function syncPositions() {
 // 動きを減らす設定の動的切替
 reducedQuery.addEventListener('change', ev => {
   reducedMotion = ev.matches;
+  for (const batch of edgeBatches.values()) batch.setReduced(reducedMotion);
+  if (guideBrokenMat) guideBrokenMat.uniforms.brokenStatic.value = reducedMotion ? 1 : 0;
+  invalidate();
   guideState = Guide.setReduced(guideState, reducedMotion);
   updateEpochCard(card => EpochAuto.setReduced(card, reducedMotion));
   if (reducedMotion) {
@@ -2880,11 +3016,25 @@ window.addEventListener('pointercancel', cancelDrag);
 renderer.domElement.addEventListener('lostpointercapture', cancelDrag);
 window.addEventListener('blur', () => endDrag({ inertia: false }));
 
-// ---- 深リンク #node=<ID>（#59）。初回ロードと hashchange。不正・存在しない ID は何もしない ----
+// ---- 深リンク #node=<ID>（#59）と状態つき共有URL #s=（#21）。初回ロードと hashchange。不正・存在しない ID は何もしない ----
 let fragmentState = { pending: false };
+let statePending = false; // ガイド中に #s= が来た（終了時に反映する）
 function applyNodeFragment(type = 'hash') {
+  const { state, nodeHash } = parseStateFragment(location.hash);
+  if (type === 'hash') statePending = false;
+  if (state && (type === 'hash' || statePending)) {
+    fragmentState = { pending: false };
+    if (guideState.active) { statePending = true; return; }
+    statePending = false;
+    // #s= の n があれば #node= より優先する
+    applyViewState(state, state.n ?? reduceFragment(fragmentState, {
+      type: 'hash', hash: nodeHash, guideActive: false, has: id => byId.has(id),
+    }).select);
+    return;
+  }
+  if (state) return;
   const r = reduceFragment(fragmentState, {
-    type, hash: location.hash, guideActive: guideState.active, has: id => byId.has(id),
+    type, hash: nodeHash, guideActive: guideState.active, has: id => byId.has(id),
   });
   fragmentState = r.state;
   if (r.select === null) return;
@@ -2893,6 +3043,197 @@ function applyNodeFragment(type = 'hash') {
   if (n.year != null && n.year > currentYear()) setPlayYear(Number(slider.max));
   selectNode(n);
 }
+
+// ---- 状態の保存・共有（#21） ----
+// 配置が収束する前に当てた視点は、収束した時点でもう一度合わせる（その間に操作があればやめる）
+let viewPending = null; // { state, id, position, target }
+
+// state: 検証済みの状態。id: 選択するノード（地図に無ければ選択しない）
+function applyViewState(state, id = state.n) {
+  dismissIntro();
+  if (epochDialog.open) {
+    epochQueue.length = 0;
+    // close イベントは非同期。後から自動回転を戻されると視点がずれるので、先に破棄する
+    epochAutoRotateHold = null;
+    epochDialog.close();
+  }
+  if (playing) {
+    playing = false;
+    updatePlayBtnUI();
+  }
+  clearHistHighlight();
+  endLineage({ apply: false });
+  setPlayYear(restoreYear(state.y, Number(slider.min)));
+  applyTime({ suppressSpawn: reducedMotion || bakedStart });
+  const n = id === null ? undefined : byId.get(id);
+  if (n) selectNode(n);
+  else clearSelection();
+  syncYearHist();
+
+  controls.autoRotate = false;
+  autoRotateFade = null;
+  controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
+  camAnim = null;
+  // 全景追従（fit）に引き戻されないよう、手動の視点にする
+  cameraMode = Guide.nextCameraMode(cameraMode, 'select-move').mode;
+  clearViewOffsetNow();
+  camera.position.fromArray(state.c);
+  controls.target.fromArray(state.t);
+  controls.update();
+  viewPending = {
+    state, id: n?.id ?? null, position: camera.position.clone(), target: controls.target.clone(),
+  };
+  if (physicsFrozen) settleViewState({ instant: true });
+  invalidate();
+}
+
+function settleViewState({ instant = false } = {}) {
+  const p = viewPending;
+  if (!p) return;
+  viewPending = null;
+  const untouched = !guideState.active && cameraMode === 'manual' && selectedId === p.id
+    && camera.position.distanceTo(p.position) < 0.5 && controls.target.distanceTo(p.target) < 0.5;
+  if (!untouched || p.id === null) return;
+  const view = restoreView(p.state, pos.get(p.id), fitViewport());
+  moveCameraTo({
+    position: toVec(view.position),
+    target: toVec(view.target),
+    viewOffset: { x: 0, y: curViewOffset.y },
+  }, { type: 'state', instant });
+}
+
+const stateText = (key, ...args) => tOr(lang, key, STATE_STRINGS[lang][key], ...args);
+const currentViewState = () => makeState({
+  position: camera.position, target: controls.target, selectedId, year: currentYear(),
+});
+const makeEl = (tag, props = {}) => Object.assign(document.createElement(tag), props);
+
+const stateRow = makeEl('div', { className: 'row state-row' });
+const shareBtn = makeEl('button', { type: 'button', id: 'shareBtn' });
+const bookmarkBtn = makeEl('button', { type: 'button', id: 'bookmarkBtn' });
+const shareStatus = makeEl('span', { className: 'share-status' });
+shareStatus.setAttribute('role', 'status');
+const shareUrlBox = makeEl('input', { type: 'text', className: 'share-url', readOnly: true, hidden: true });
+stateRow.append(shareBtn, bookmarkBtn, shareStatus, shareUrlBox);
+legend.before(stateRow);
+
+const bookmarkDialog = makeEl('dialog', { id: 'bookmarkDialog' });
+bookmarkDialog.setAttribute('closedby', 'any');
+bookmarkDialog.setAttribute('aria-labelledby', 'bookmarkTitle');
+const bookmarkTitle = makeEl('h2', { id: 'bookmarkTitle' });
+const bookmarkForm = makeEl('form', { className: 'bookmark-form' });
+const bookmarkNameLabel = makeEl('span');
+const bookmarkNameInput = makeEl('input', { type: 'text', maxLength: BOOKMARK_NAME_MAX, autocomplete: 'off' });
+const bookmarkLabel = makeEl('label');
+bookmarkLabel.append(bookmarkNameLabel, bookmarkNameInput);
+const bookmarkSaveBtn = makeEl('button', { type: 'submit' });
+bookmarkForm.append(bookmarkLabel, bookmarkSaveBtn);
+const bookmarkMessage = makeEl('p', { className: 'note' });
+bookmarkMessage.setAttribute('role', 'status');
+const bookmarkList = makeEl('ul', { className: 'bookmark-list' });
+const bookmarkEmpty = makeEl('p', { className: 'note' });
+const bookmarkCloseBtn = makeEl('button', { type: 'button' });
+const bookmarkActions = makeEl('div', { className: 'dialog-actions' });
+bookmarkActions.append(bookmarkCloseBtn);
+bookmarkDialog.append(bookmarkTitle, bookmarkForm, bookmarkMessage, bookmarkList, bookmarkEmpty, bookmarkActions);
+document.body.append(bookmarkDialog);
+installLightDismissFallback(bookmarkDialog);
+
+const bookmarkKey = bookmarkStorageKey(STORAGE_KEY);
+function readBookmarks() {
+  try {
+    return parseBookmarks(window.localStorage.getItem(bookmarkKey));
+  } catch {
+    return [];
+  }
+}
+function writeBookmarks(list) {
+  try {
+    window.localStorage.setItem(bookmarkKey, JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function renderBookmarks() {
+  const list = readBookmarks();
+  bookmarkList.replaceChildren(...list.map(({ name, state }) => {
+    const li = makeEl('li');
+    const load = makeEl('button', { type: 'button', className: 'bookmark-load', textContent: name });
+    load.addEventListener('click', () => {
+      bookmarkDialog.close();
+      applyViewState(state);
+    });
+    const del = makeEl('button', { type: 'button', textContent: stateText('bookmarkDelete') });
+    del.setAttribute('aria-label', stateText('bookmarkDeleteAria', name));
+    del.addEventListener('click', () => {
+      const ok = writeBookmarks(removeBookmark(readBookmarks(), name));
+      bookmarkMessage.textContent = ok ? '' : stateText('bookmarkSaveFailed');
+      renderBookmarks();
+      bookmarkNameInput.focus();
+    });
+    li.append(load, del);
+    return li;
+  }));
+  bookmarkEmpty.hidden = list.length > 0;
+}
+
+function renderStateUi() {
+  shareBtn.textContent = stateText('shareBtn');
+  bookmarkBtn.textContent = stateText('bookmarkBtn');
+  shareStatus.textContent = '';
+  shareUrlBox.hidden = true;
+  shareUrlBox.setAttribute('aria-label', stateText('shareUrlLabel'));
+  bookmarkTitle.textContent = stateText('bookmarkTitle');
+  bookmarkNameLabel.textContent = stateText('bookmarkName');
+  bookmarkSaveBtn.textContent = stateText('bookmarkSave');
+  bookmarkCloseBtn.textContent = stateText('bookmarkClose');
+  bookmarkEmpty.textContent = stateText('bookmarkEmpty');
+  bookmarkMessage.textContent = '';
+  renderBookmarks();
+}
+renderStateUi();
+
+shareBtn.addEventListener('click', async () => {
+  dismissIntro();
+  const url = buildStateUrl(location.href, currentViewState());
+  shareStatus.textContent = '';
+  shareUrlBox.hidden = true;
+  try {
+    await navigator.clipboard.writeText(url);
+    shareStatus.textContent = stateText('shareCopied');
+  } catch {
+    // 非セキュアな配信や権限拒否では、手で写せるように URL を出す
+    shareStatus.textContent = stateText('shareFailed');
+    shareUrlBox.value = url;
+    shareUrlBox.hidden = false;
+    shareUrlBox.select();
+  }
+});
+bookmarkBtn.addEventListener('click', () => {
+  dismissIntro();
+  bookmarkMessage.textContent = '';
+  bookmarkNameInput.value = '';
+  renderBookmarks();
+  bookmarkDialog.showModal();
+  bookmarkNameInput.focus();
+});
+bookmarkCloseBtn.addEventListener('click', () => bookmarkDialog.close());
+bookmarkForm.addEventListener('submit', ev => {
+  ev.preventDefault();
+  const name = normalizeBookmarkName(bookmarkNameInput.value);
+  if (!name) {
+    bookmarkMessage.textContent = stateText('bookmarkNeedName');
+    return;
+  }
+  const ok = writeBookmarks(addBookmark(readBookmarks(), name, currentViewState()));
+  bookmarkMessage.textContent = ok ? '' : stateText('bookmarkSaveFailed');
+  if (ok) bookmarkNameInput.value = '';
+  renderBookmarks();
+});
+// ---- 状態の保存・共有ここまで ----
+
 window.addEventListener('hashchange', () => applyNodeFragment('hash'));
 applyNodeFragment('hash');
 
@@ -3004,6 +3345,9 @@ if (engineDebug) {
     },
     focusLevel() { return focusLevel; },
     frameNo() { return frameNo; },
+    selectedEdge() {
+      return selectedEdge && { s: selectedEdge.edge.s, t: selectedEdge.edge.t };
+    },
     select(id) {
       const n = byId.get(id);
       if (n && !guideState.active) selectNode(n);
@@ -3019,6 +3363,12 @@ if (engineDebug) {
         gain: pulseGain(epochPulse, reducedMotion),
       };
     },
+    screenOf(id) {
+      const p = pos.get(id);
+      return p && Guide.projectToScreen(p, currentView(), fitViewport());
+    },
+    viewState() { return currentViewState(); },
+    physicsFrozen() { return physicsFrozen; },
     viewMode() {
       return { mode: viewMode.mode, zScale: viewMode.zScale, animating: !!viewMode.anim, pinned: !!viewBaseZ };
     },
@@ -3136,9 +3486,23 @@ function updateGuideLineVerts(idA, idB) {
   }
 }
 
-function updateGuideLine(idA, idB, type) {
+function brokenGuideMaterial(type) {
+  if (!guideBrokenMat) {
+    guideBrokenMat = new LineMaterial({ transparent: true, resolution: guideLineMat.resolution.clone() });
+    applyBrokenShader(guideBrokenMat, reducedMotion);
+  }
+  const st = EDGE_STYLES[type] ?? EDGE_STYLES[EDGE_DEFAULT];
+  guideBrokenMat.color.setHex(st.color);
+  guideBrokenMat.linewidth = st.guideWidth ?? 4;
+  return guideBrokenMat;
+}
+
+function updateGuideLine(idA, idB, type, edge) {
   setGuideLineStyle(type);
-  updateGuideLineVerts(idA, idB);
+  const broken = brokenEdges.has(edge);
+  guideLine.material = broken ? brokenGuideMaterial(type) : guideLineMat;
+  // 断絶の表現は向きを持つので、ストーリーの順ではなく辺の始点→終点に合わせる
+  updateGuideLineVerts(broken ? edge.s : idA, broken ? edge.t : idB);
   guideLine.visible = true;
 }
 
@@ -3285,7 +3649,7 @@ function applyQuality() {
   const { dpr, sphere, glow } = quality.settings;
   if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
   const geo = sphereGeos.get(sphereKey(sphere));
-  for (const o of nodeObjs.values()) o.mesh.geometry = geo;
+  for (const o of nodeObjs.values()) if (!shapeGeos.has(o.shape)) o.mesh.geometry = geo;
   if (glow) setGlowsVisible(true); // 不透明度を上げる前に描画対象へ戻す
   if (reducedMotion) {
     glowQuality = glowTarget();
@@ -3584,7 +3948,7 @@ frame = (rawDt, takeInvalidation) => {
   if (inGuideFocus && activeCur) {
     const { idA, idB, edge, story, step } = activeCur;
     const type = edge?.type ?? story.edgeTypes[step];
-    updateGuideLine(idA, idB, type);
+    updateGuideLine(idA, idB, type, edge);
 
     camera.getWorldDirection(_camDir);
     const camPos = camera.position;
@@ -3839,7 +4203,7 @@ frame = (rawDt, takeInvalidation) => {
     rec.lineageAlpha = lineageAlpha;
     const eo = edgeOverride(epochPulse, e.s, e.t, reducedMotion);
     const baseDim = eo?.dim ?? rec.dim;
-    edgeBatches.get(rec.type).setAlpha(rec.slot, lineageAlpha
+    edgeBatches.get(rec.batchKey).setAlpha(rec.slot, lineageAlpha
       ?? edgeAlphaOf(rec, edgeMode, filterActive ? baseDim * mapFilterEdgeFactor(filterCoef, e) : baseDim, activeCur, passedPairs, eo?.pulse ?? 1));
   }
   for (const batch of edgeBatches.values()) batch.flushAlphas();
@@ -3851,6 +4215,7 @@ frame = (rawDt, takeInvalidation) => {
   const sampleMs = frameSampleGate(wasRendered, true, rawDt);
   if (sampleMs !== null) quality.sample(sampleMs, performance.now());
   applyQuality();
+  for (const m of faceMeshes) m.quaternion.copy(camera.quaternion).multiply(faceTilt);
   renderer.render(scene, camera);
   prevRendered = true;
   perf.count('render');
