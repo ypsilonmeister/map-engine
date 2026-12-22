@@ -2338,7 +2338,7 @@ function pickNode(ev) {
   ray.setFromCamera(p, camera);
   // 判定は形に依らず、いま描いている大きさの球で行う
   const hit = pickSphere(ray.ray.origin, ray.ray.direction,
-    [...nodeObjs.values()].filter(o => o.appear > 0.3 && o.group.visible)
+    [...nodeObjs.values()].filter(o => o.appear > 0.3 && o.group.visible && o.mesh.visible)
       .map(o => ({ center: o.group.position, radius: o.mesh.scale.x, node: o.mesh.userData.node })));
   return hit ? hit.node : null;
 }

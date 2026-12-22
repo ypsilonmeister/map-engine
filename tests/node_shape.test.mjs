@@ -90,3 +90,7 @@ test('エンジン側の形の定義に地図の種別名を持たない', () =>
   const src = readFileSync(new URL('../node_shape.js', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /人物|作品|著作|概念|学派|様式|技法/);
 });
+
+test('pickNode は不可視メッシュ（開花待機中など）を拾わない（PR #77 レビュー項目4の回帰）', () => {
+  assert.match(APP, /o\.appear > 0\.3 && o\.group\.visible && o\.mesh\.visible/);
+});
