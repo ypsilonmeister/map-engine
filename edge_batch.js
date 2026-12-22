@@ -5,17 +5,30 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { patchLineShader, EDGE_ALPHA_MIN } from './edge_style.js';
 import { writeSegment } from './physics_freeze.js';
+import { patchBrokenShader } from './broken_edges.js';
+
+/** 断絶の辺（#25）用のシェーダに差し替える。brokenStatic.value = 1 で静的な破線 */
+export function applyBrokenShader(material, reduced) {
+  Object.assign(material, patchBrokenShader(material.vertexShader, material.fragmentShader));
+  material.uniforms.brokenStatic = { value: reduced ? 1 : 0 };
+  material.needsUpdate = true;
+}
 
 class EdgeBatchMaterial extends LineMaterial {
-  constructor(params) {
+  constructor(params, broken) {
     super(params);
+    if (broken) applyBrokenShader(this, broken.reduced);
     Object.assign(this, patchLineShader(this.vertexShader, this.fragmentShader));
     this.needsUpdate = true;
   }
 }
 
-/** 1種別分のバッチ。位置と距離のバッファは細線・太線で共有する。 */
-export function createEdgeBatch({ count, style, widths, resolution }) {
+/**
+ * 1種別分のバッチ。位置と距離のバッファは細線・太線で共有する。
+ * broken: { reduced } を渡すと断絶の辺のバッチになり、種別の破線の代わりに断絶の表現を使う。
+ */
+export function createEdgeBatch({ count, style, widths, resolution, broken = null }) {
+  const dash = broken ? null : style.dash;
   const first = new LineSegmentsGeometry();
   first.setPositions(new Float32Array(count * 6));
   const posBuf = first.attributes.instanceStart.data;
@@ -37,11 +50,11 @@ export function createEdgeBatch({ count, style, widths, resolution }) {
       transparent: true,
       depthWrite: false,
       fog: true,
-      dashed: Boolean(style.dash),
-      dashSize: style.dash?.[0] ?? 1,
-      gapSize: style.dash?.[1] ?? 1,
+      dashed: Boolean(dash),
+      dashSize: dash?.[0] ?? 1,
+      gapSize: dash?.[1] ?? 1,
       resolution,
-    });
+    }, broken);
     const mesh = new LineSegments2(geo, mat);
     mesh.frustumCulled = false;
     mesh.visible = false;
@@ -52,10 +65,14 @@ export function createEdgeBatch({ count, style, widths, resolution }) {
     layers,
     posDirty: false,
     distDirty: false,
+    setReduced(reduced) {
+      if (!broken) return;
+      for (const layer of layers) layer.mat.uniforms.brokenStatic.value = reduced ? 1 : 0;
+    },
     write(slot, a, b) {
       const { posChanged, distChanged } = writeSegment(
         posBuf.array.subarray(slot * 6, slot * 6 + 6),
-        style.dash ? distBuf.array.subarray(slot * 2, slot * 2 + 2) : null, a, b);
+        dash ? distBuf.array.subarray(slot * 2, slot * 2 + 2) : null, a, b);
       this.posDirty ||= posChanged;
       this.distDirty ||= distChanged;
     },
