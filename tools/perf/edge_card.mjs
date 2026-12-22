@@ -127,6 +127,14 @@ for (const [w, h, dpr] of [[360, 800, 1], [360, 800, 2], [1280, 720, 1], [1280, 
   await sleep(500);
   s = await state();
   report(s.text.includes('Node A → Node B') && s.text.includes('Test basis.'), `${tag} 言語切替で札も切り替わる`, s);
+  await page.evaluate(() => {
+    const sel = document.getElementById('typeSel');
+    sel.value = '師弟';
+    sel.dispatchEvent(new Event('change'));
+  });
+  await sleep(500);
+  s = await state();
+  report(!s.card && s.edge === null, `${tag} 種別の絞り込みで線が消えたら札も閉じる`, s.edge);
   report(errors.length === 0, `${tag} ページのエラーなし`, errors);
   await ctx.close();
 }
