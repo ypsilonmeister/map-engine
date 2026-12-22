@@ -10,6 +10,8 @@
 - map_style.js: 色・線種の受け渡し（実体は config.js）
 - stories_lib.js: ストーリー検証（各地図の stories.js はデータのみ）
 - build_data.py: CSV → data.json 生成（CWD の map_config.json を読む。各地図側の palette.json を検証し、分野色・線種色・材質名を data.json の palette として埋め込む）。データ整合性も検証し、ノードIDの重複・エッジ端点の欠落・自己ループ・重複エッジはビルドを止め、完全孤立ノードと時間矛盾（関係年が両端の年の早い方より前）は警告する
+- cross_map.js / common_nodes.js: 地図間リンク（手書き）と、共通ノードの機械判定
+- tools/list_common_nodes.mjs: 地図の data.json どうしの共通ノード一覧
 - tools/validate_stories.mjs: 地図側 CI から stories.js と data.json の照合を行う検証ツール（実行時の検証と同じ関数で判定する）
 - physics_freeze.js: 物理の収束凍結・オンデマンド描画の予約・動きを減らす設定の静止配置・辺バッファ更新・計測カウンタ（純関数）
 - edge_batch.js / edge_style.js: 辺を「種別 × 細線／太線」の LineSegments2 に束ね、辺ごとの不透明度を属性で持つ
@@ -238,6 +240,14 @@ export const BROKEN_EDGES = [
 - 倍率は、地図部分の長辺が 2400px になる値を 2〜4 倍に収めたものです。画像全体が 1600 万画素、地図の一辺が 4096px（GPU の上限がそれより小さければその値）を超える場合は下げます。
 - 文言（`posterBtn` / `posterBtnAria` / `posterMapName` / `posterYearRange` / `posterError`）はエンジン側の既定を持ち、地図側 `config.js` の STRINGS で上書きできます。
 - 詳細パネル・ガイドの本文・エポックのカードは画像に入りません（ガイド中の辺の種別の札は入ります）。
+## 地図間ワープ（共通ノード）
+
+地図の `config.js` に `export const CROSS_MAP_PEERS = ['<相手地図の slug>', ...]` を置くと、相手地図にも同じノードがある場合に、詳細カードへ「○○で見る →」のリンクを出します。飛び先は `#node=<ID>` で、そのノードが選択された状態で開きます。表示名は `CROSS_MAP_NAMES`（未登録なら slug）です。宣言しない地図と、共通ノードのないノードの表示は変わりません。
+
+- 相手の公開 `data.json` は、最初にノードを選んだときに読みます。読めなかった地図のリンクは出さず、次の選択で取り直します。
+- 判定は `common_nodes.js` です。キーは `wiki` 列（日本語版 Wikipedia の記事名か記事URL）で、同じ記事名のノードのうち同じIDのもの、同じIDが無ければ両地図で1つずつのときだけ結びます。`wiki` が空のノードは対象外です。
+- 手書きの `CROSS_MAP_LINKS` がある相手地図については、手書きだけを出します。
+- 判定結果の一覧: `node tools/list_common_nodes.mjs <slug>=<data.json> <slug>=<data.json> ...`
 
 ## 開発時の確認
 
