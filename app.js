@@ -41,6 +41,7 @@ import {
 } from './bloom.js';
 import { EDGE_FLOW, flowEdges, writeFlow, advanceFlow, flowNeedsFrame } from './edge_flow.js';
 import { eraNodeColors } from './era_shade.js';
+import { resolveMaterial } from './node_material.js';
 import {
   resolveBackgroundTexture, loadTextureImage, gpuBytes, bgTextureEnabled,
 } from './background_texture.js';
@@ -461,13 +462,15 @@ function makeLabel() {
   return sp;
 }
 
+// ノードの材質（palette.json の material。指定なし・未知の名前は現行の見た目）
+const { name: materialName, value: material, reason: materialReason } = resolveMaterial(data.palette?.material);
+if (materialReason) console.warn('Invalid palette material:', materialReason);
+
 function makeGlowTexture() {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const g = c.getContext('2d');
   const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  grad.addColorStop(0, 'rgba(255,255,255,0.55)');
-  grad.addColorStop(0.35, 'rgba(255,255,255,0.16)');
-  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  for (const [at, alpha] of material.glowStops) grad.addColorStop(at, `rgba(255,255,255,${alpha})`);
   g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
   return new THREE.CanvasTexture(c);
 }
@@ -489,9 +492,10 @@ for (const n of data.nodes) {
   const grp = new THREE.Group();
   grp.position.copy(pos.get(n.id));
   const mat = new THREE.MeshStandardMaterial({
-    color, roughness: 0.32, metalness: 0.15,
+    color, roughness: material.roughness, metalness: material.metalness, flatShading: material.flatShading,
     emissive: color, emissiveIntensity: 0.22, transparent: true, opacity: 0,
   });
+  mat.emissive.multiplyScalar(material.emissive);
   const m = new THREE.Mesh(sphereGeo, mat);
   m.scale.setScalar(0.0001);
   m.userData.node = n;
@@ -505,6 +509,7 @@ for (const n of data.nodes) {
       map: glowTex, color: GROUP_COLORS[n.group] ?? 0xffffff, transparent: true, opacity: 0,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
+    glow.material.color.multiplyScalar(material.glow); // 加算合成なので色の倍率がハローの強さになる
     glow.scale.setScalar(baseR * 6.5);
     glow.visible = glowQuality > 0;
     grp.add(glow);
@@ -2902,6 +2907,16 @@ if (engineDebug) {
     nodeWorldPos(id) {
       const p = pos.get(id);
       return p ? { x: p.x, y: p.y, z: p.z } : null;
+    },
+    materials() {
+      const nodes = [...nodeObjs.values()];
+      const mats = nodes.map(o => o.mesh.material);
+      return {
+        preset: materialName,
+        roughness: [...new Set(mats.map(m => m.roughness))],
+        metalness: [...new Set(mats.map(m => m.metalness))],
+        flatShading: [...new Set(mats.map(m => m.flatShading))],
+      };
     },
     stats() {
       const points = fitPoints();

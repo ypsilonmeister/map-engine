@@ -187,5 +187,26 @@ class GraphValidationTest(unittest.TestCase):
         self.assertNotIn("警告", r.stderr)
         self.assertNotIn("整合性エラー", r.stderr)
 
+class MaterialTest(unittest.TestCase):
+    def test_known_material_is_passed_through(self):
+        r, out = build({"material": "stone"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out["palette"], {"material": "stone"})
+
+    def test_invalid_materials(self):
+        for bad in ("wood", "", None, 1):
+            r, _ = build({"material": bad})
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("ValueError", r.stderr)
+
+    def test_names_match_engine_presets(self):
+        import re
+        root = os.path.dirname(SCRIPT)
+        with open(os.path.join(root, "node_material.js"), encoding="utf-8") as f:
+            js = re.findall(r"^  (\w+): preset\(", f.read(), re.M)
+        with open(SCRIPT, encoding="utf-8") as f:
+            py = re.search(r"MATERIAL_NAMES = \((.*?)\)", f.read()).group(1)
+        self.assertEqual(re.findall(r'"(\w+)"', py), js)
+
 if __name__ == "__main__":
     unittest.main()

@@ -70,11 +70,17 @@ def contrast_ratio(a, b):
     hi, lo = sorted((lum(a), lum(b)), reverse=True)
     return (hi + 0.05) / (lo + 0.05)
 
+# engine/node_material.js の MATERIAL_PRESETS と同じ名前（tests/test_build_data.py が照合する）
+MATERIAL_NAMES = ("standard", "crystal", "stone", "brass", "halo")
+
 def validate_palette(palette):
     for section in ("groups", "edges"):
         for key, val in palette.get(section, {}).items():
             if not is_hex_color(val):
                 raise ValueError(f"palette.json {section}.{key}: bad color {val!r}")
+    if "material" in palette and palette["material"] not in MATERIAL_NAMES:
+        raise ValueError(f"palette.json material: unknown preset {palette['material']!r} "
+                         f"(one of {', '.join(MATERIAL_NAMES)})")
     if "theme" not in palette:
         return
     theme = palette["theme"]
