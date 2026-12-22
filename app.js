@@ -68,6 +68,7 @@ import {
 } from './sheet_offset.js';
 import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } from './quality_auto.js';
 import { CROSS_MAP_STRINGS, reduceFragment, resolveCrossMapLink } from './cross_map.js';
+import { SOURCE_LINK_STRINGS } from './source_link.js';
 import {
   STORAGE_KEY,
   t,
@@ -2319,10 +2320,6 @@ function crossMapLinkHtml(id) {
   const text = tOr(lang, 'crossMapLink', CROSS_MAP_STRINGS[lang].crossMapLink, link.label);
   return `<p class="cross-map-link"><a href="${escHtml(link.url)}">${escHtml(text)}</a></p>`;
 }
-const SOURCE_LINK_STRINGS = Object.freeze({
-  ja: Object.freeze({ sourceLink: '一次資料（論文・公式）を読む →' }),
-  en: Object.freeze({ sourceLink: 'Read the primary source →' }),
-});
 function sourceLinkHtml(n) {
   if (!n.link) return '';
   const text = tOr(lang, 'sourceLink', SOURCE_LINK_STRINGS[lang].sourceLink);
