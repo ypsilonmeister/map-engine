@@ -24,11 +24,11 @@ export const ADAPT = {
   minMultiplier: 0.7,
   maxMultiplier: 1.6,
   exponent: 2,      // 倍率 = (中央値の平均距離 / 自分の平均距離) ^ exponent をクランプ
-  smoothing: 0.3,   // 指数移動平均の新しい値の重み
+  smoothing: 0.5,   // 指数移動平均の新しい値の重み
   intervalSec: 0.25, // 倍率を更新する間隔（物理時間）
   // 適応するのは、物理を起こしてからこの物理時間まで（以後は倍率を固定する）。
-  // 収束凍結は冷却開始（FREEZE.coolStartSec = 12 秒）より後で 20 秒前後なので、その前半にあたる。
-  untilSec: 10,
+  // 収束凍結は合成入力で 18〜24 秒なので、8 秒はどのシードでも反復の前半に収まる。
+  untilSec: 8,
 };
 
 export const DEFAULT_SEED = 20261216;
