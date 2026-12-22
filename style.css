@@ -210,6 +210,7 @@ label { font-size: 13px; color: #c6cbdd; display: inline-flex; align-items: cent
   margin-right: 5px;
   box-shadow: 0 0 6px rgba(255, 255, 255, .35);
 }
+.legend .shape-sw { width: 12px; height: 12px; margin-right: 5px; vertical-align: -1px; }
 .legend .ln { display: inline-block; width: 22px; margin-right: 5px; border-top: 3px solid #ccc; }
 .legend .ln.dash { border-top-style: dashed; }
 .legend .ln.dot { border-top-style: dotted; }

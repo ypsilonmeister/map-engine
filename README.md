@@ -25,6 +25,7 @@
 - sheet_offset.js: スマホの詳細ボトムシートの段階と、選択球をシートの上に保つ表示オフセット（純関数）
 - background_texture.js: 背景の静止した質感の設定検証・容量上限・画像の読み込み検査（URL 構築の失敗も reject）
 - ui_css.js: 地図側 UI CSS（UI_CSS）の設定検証と、style.css の後に1回読み込む処理
+- node_shape.js: ノード種別ごとの形の定義・割り当て・凡例の行・球の当たり判定（純関数）
 - theme.js / style.css: UI の基調色。label_opacity.js: ラベルの不透明度
 
 ## AIエージェントへ
@@ -94,6 +95,28 @@
 指定は地図全体に1つです。`build_data.py` は未知の名前を見つけると止まります（`data.json` を直接書き換えて未知の名前になった場合、画面は警告を出して `standard` で描きます）。反映には `data.json` の作り直しと、`engine/` submodule の更新が必要です。
 
 プリセットの値は `node_material.js` にあります。追加・変更するときは `build_data.py` の `MATERIAL_NAMES` も揃え、`node --test tests/node_material.test.mjs` と `node tools/perf/materials.mjs color` で分野色の色差を確かめてください。
+
+## ノードの形
+
+ノードの種別ごとに形を変えられます。エンジンは形の描き方だけを持ち、割り当ては地図の `config.js` が決めます。宣言が無い地図はすべて球です。
+
+```js
+// 種別名 → 形と凡例の表示名
+export const TYPE_SHAPES = {
+  '人物': { shape: 'sphere', ja: '人物', en: 'Person' },
+  '著作': { shape: 'plate', ja: '著作', en: 'Work' },
+  '概念': { shape: 'octahedron', ja: '概念', en: 'Concept' },
+  '学派': { shape: 'ring', ja: '学派', en: 'School' },
+};
+// ノードの種別を返す。データに種別の列は無いので、どこから読むかも地図が決める（例は名前末尾の（…））
+export const NODE_TYPE_OF = n => /（([^（）]*)）$/.exec(n.name)?.[1] ?? null;
+```
+
+- 形の名前は `sphere`（球）・`plate`（板）・`octahedron`（八面体）・`ring`（リング）です。
+- `TYPE_SHAPES` に無い種別、種別の無いノード、未知の形の名前は球になります（宣言の誤りはコンソールに警告します）。
+- 凡例には、データにある種別と形の対応が出ます。球に落ちるノードがあれば「その他」の行が付きます。見出しと「その他」は地図側 STRINGS の `legendShapes` / `legendShapeOther` で上書きできます。
+- 形は種別だけから決めてください（年や分野で変えない）。大きさ・色の規則、ラベル位置は球と同じで、選択・タップの当たり判定はどの形も球で行います。
+- 板とリングは、真横から見て線にならないよう、少し傾けた向きでカメラに向けます。
 
 ## 背景の質感
 

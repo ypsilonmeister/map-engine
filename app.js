@@ -43,6 +43,9 @@ import { EDGE_FLOW, flowEdges, writeFlow, advanceFlow, flowNeedsFrame } from './
 import { eraNodeColors } from './era_shade.js';
 import { resolveMaterial } from './node_material.js';
 import {
+  NODE_SHAPES, FACE_TILT, SHAPE_STRINGS, resolveTypeShapes, assignShapes, shapeLegendRows, shapeIcon, pickSphere,
+} from './node_shape.js';
+import {
   resolveBackgroundTexture, loadTextureImage, gpuBytes, bgTextureEnabled,
 } from './background_texture.js';
 import { resolveUiCss, uiCssEnabled, attachUiCss } from './ui_css.js';
@@ -486,6 +489,16 @@ const nodeObjs = new Map();
 const sphereKey = ([w, h]) => `${w}x${h}`;
 const sphereGeos = new Map(QUALITY_TIERS.map(q => [sphereKey(q.sphere), new THREE.SphereGeometry(1, ...q.sphere)]));
 const sphereGeo = sphereGeos.get(sphereKey(quality.settings.sphere));
+// ノードの形（Issue #27。割り当ては地図側 config.js の TYPE_SHAPES / NODE_TYPE_OF。宣言が無ければ全部球）
+const typeShapes = resolveTypeShapes(CONFIG.TYPE_SHAPES, CONFIG.NODE_TYPE_OF);
+for (const w of typeShapes.warnings) console.warn(w);
+const { shapes: nodeShapes, failure: shapeFailure } = assignShapes(data.nodes, typeShapes);
+if (shapeFailure) console.warn(shapeFailure);
+const shapeGeos = new Map(Object.entries(NODE_SHAPES)
+  .filter(([, d]) => d.geometry)
+  .map(([name, d]) => [name, new THREE[d.geometry](...d.args)]));
+const faceTilt = new THREE.Quaternion().setFromEuler(new THREE.Euler(FACE_TILT.x, FACE_TILT.y, 0));
+const faceMeshes = []; // カメラに向ける平たい形
 for (const n of data.nodes) {
   const deg = degree.get(n.id) ?? 0;
   const baseR = 1.0 + Math.sqrt(deg) * 0.5;
@@ -497,7 +510,9 @@ for (const n of data.nodes) {
     emissive: color, emissiveIntensity: 0.22, transparent: true, opacity: 0,
   });
   mat.emissive.multiplyScalar(material.emissive);
-  const m = new THREE.Mesh(sphereGeo, mat);
+  const { shape } = nodeShapes.get(n.id);
+  const m = new THREE.Mesh(shapeGeos.get(shape) ?? sphereGeo, mat);
+  if (NODE_SHAPES[shape].faceCamera) faceMeshes.push(m);
   m.scale.setScalar(0.0001);
   m.userData.node = n;
   grp.add(m);
@@ -518,7 +533,7 @@ for (const n of data.nodes) {
   grp.visible = false;
   scene.add(grp);
   nodeObjs.set(n.id, {
-    group: grp, mesh: m, label, glow, baseR, deg, major: isMajor(deg, n.group),
+    group: grp, mesh: m, shape, label, glow, baseR, deg, major: isMajor(deg, n.group),
     appear: 0, timeVisible: false, dim: 1, spawnLeft: 0, searchHit: false, neighbor: false,
     // 次の描画でのラベルの希望（高さ・不透明度・層）と、画面端への寄せ量（px）
     tag: { y: baseR + 1.5, opacity: 0, tier: TIER.normal }, nudgeX: 0, nudgeY: 0,
@@ -641,6 +656,13 @@ function legendSectionLabel(text) {
   s.textContent = text;
   return s;
 }
+function legendShapeChip({ shape, label, other }) {
+  const s = document.createElement('span');
+  s.className = 'chip shape';
+  const text = other ? tOr(lang, 'legendShapeOther', label) : label;
+  s.innerHTML = `${shapeIcon(shape)}${escHtml(text)}`;
+  return s;
+}
 function renderLegend() {
   legend.innerHTML = '';
   const defs = Array.isArray(CONFIG.MAP_FILTER) ? CONFIG.MAP_FILTER : null;
@@ -664,6 +686,11 @@ function renderLegend() {
   }
   for (const [typeKey, st] of Object.entries(EDGE_STYLES)) {
     legend.appendChild(legendEdgeChip(typeKey, st));
+  }
+  const shapeRows = shapeLegendRows(typeShapes, nodeShapes, lang);
+  if (shapeRows.length) {
+    legend.appendChild(legendSectionLabel(tOr(lang, 'legendShapes', SHAPE_STRINGS[lang].legendShapes)));
+    for (const row of shapeRows) legend.appendChild(legendShapeChip(row));
   }
 }
 renderLegend();
@@ -2309,9 +2336,11 @@ function pickNode(ev) {
   const p = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1,
                               -((ev.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(p, camera);
-  const hits = ray.intersectObjects(
-    [...nodeObjs.values()].filter(o => o.appear > 0.3 && o.group.visible).map(o => o.mesh));
-  return hits.length ? hits[0].object.userData.node : null;
+  // 判定は形に依らず、いま描いている大きさの球で行う
+  const hit = pickSphere(ray.ray.origin, ray.ray.direction,
+    [...nodeObjs.values()].filter(o => o.appear > 0.3 && o.group.visible)
+      .map(o => ({ center: o.group.position, radius: o.mesh.scale.x, node: o.mesh.userData.node })));
+  return hit ? hit.node : null;
 }
 // 地図間リンク（#59）。CROSS_MAP_LINKS / CROSS_MAP_NAMES は任意宣言。リンクが無いノードは空文字を返すだけ。
 function crossMapLinkHtml(id) {
@@ -3260,7 +3289,7 @@ function applyQuality() {
   const { dpr, sphere, glow } = quality.settings;
   if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
   const geo = sphereGeos.get(sphereKey(sphere));
-  for (const o of nodeObjs.values()) o.mesh.geometry = geo;
+  for (const o of nodeObjs.values()) if (!shapeGeos.has(o.shape)) o.mesh.geometry = geo;
   if (glow) setGlowsVisible(true); // 不透明度を上げる前に描画対象へ戻す
   if (reducedMotion) {
     glowQuality = glowTarget();
@@ -3826,6 +3855,7 @@ frame = (rawDt, takeInvalidation) => {
   const sampleMs = frameSampleGate(wasRendered, true, rawDt);
   if (sampleMs !== null) quality.sample(sampleMs, performance.now());
   applyQuality();
+  for (const m of faceMeshes) m.quaternion.copy(camera.quaternion).multiply(faceTilt);
   renderer.render(scene, camera);
   prevRendered = true;
   perf.count('render');
