@@ -263,6 +263,8 @@ label { font-size: 13px; color: #c6cbdd; display: inline-flex; align-items: cent
   cursor: pointer;
 }
 .map-btn:hover { background: rgba(var(--surface-rgb), .88); }
+/* ポスター書き出し（#28）: 「全体へ戻る」の下 */
+#posterBtn { top: 64px; }
 
 /* 照合エラー表示 */
 #guideError {
@@ -807,6 +809,7 @@ dialog#epochDialog .epoch-progress.is-held .epoch-progress-fill { opacity: .45; 
   .epoch-toggle { min-height: 44px; }
 
   .map-btn { top: 8px; left: 8px; }
+  #posterBtn { top: 60px; }
   #guideError { top: 8px; font-size: 12px; padding: 6px 10px; }
 
   #intro {
