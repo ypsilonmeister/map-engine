@@ -76,6 +76,7 @@ import {
 } from './sheet_offset.js';
 import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } from './quality_auto.js';
 import { CROSS_MAP_STRINGS, reduceFragment, resolveCrossMapLink } from './cross_map.js';
+import { createCommonNodeLoader, peerSlugs, resolveCommonLinks } from './common_nodes.js';
 import { SOURCE_LINK_STRINGS } from './source_link.js';
 import {
   EDGE_PICK, tolerancePx, nodeGuardPx, clipSegmentNear, nodeBlocks, pickEdge, edgePickable, basisView,
@@ -2377,7 +2378,30 @@ function crossMapLinkHtml(id) {
   const link = resolveCrossMapLink(CONFIG.CROSS_MAP_LINKS, CONFIG.CROSS_MAP_NAMES, id, lang);
   if (!link) return '';
   const text = tOr(lang, 'crossMapLink', CROSS_MAP_STRINGS[lang].crossMapLink, link.label);
-  return `<p class="cross-map-link"><a href="${escHtml(link.url)}">${escHtml(text)}</a></p>`;
+  return crossMapAnchorHtml(link.url, text);
+}
+function crossMapAnchorHtml(url, text) {
+  return `<p class="cross-map-link"><a href="${escHtml(url)}">${escHtml(text)}</a></p>`;
+}
+// 地図間ワープ（#22）。CROSS_MAP_PEERS は任意宣言。宣言が無ければ何も読まず、何も描かない。
+const commonPeers = peerSlugs(CONFIG.CROSS_MAP_PEERS, location.pathname);
+const loadCommonNodes = commonPeers.length ? createCommonNodeLoader({
+  slugs: commonPeers,
+  selfNodes: data.nodes,
+  fetchFn: (url, init) => fetch(url, init),
+  onError: (slug, err) => console.warn(`cross-map peer unavailable: ${slug}`, err),
+}) : null;
+// 相手地図の読み込み後、表示中のカードの目印の直前へリンクを足す（カード全体は描き直さない）
+async function showCommonLinks(id) {
+  const slot = detail.querySelector('template.common-slot');
+  if (!slot) return;
+  const common = await loadCommonNodes();
+  if (!slot.isConnected || selectedId !== id) return; // 描き直し・選択変更後は捨てる
+  const links = resolveCommonLinks(common, CONFIG.CROSS_MAP_LINKS, CONFIG.CROSS_MAP_NAMES, id, lang);
+  if (!links.length) return;
+  slot.insertAdjacentHTML('beforebegin', links.map(link => crossMapAnchorHtml(
+    link.url, tOr(lang, 'crossMapLink', CROSS_MAP_STRINGS[lang].crossMapLink, link.label))).join(''));
+  refreshSheetGeom();
 }
 function sourceLinkHtml(n) {
   if (!n.link) return '';
@@ -2403,7 +2427,7 @@ function renderDetail(n) {
     ${nt.nobel ? `<p class="nobel">🏅 ${escHtml(nt.nobel)}</p>` : ''}
     <p>${escHtml(t(lang, 'detailFieldLine', nt.field, groupDisplayName(lang, n.group)))}<br>
     ${escHtml(t(lang, 'detailYearLine', yearLabel, conf))}<br>${nt.source ? escHtml(t(lang, 'detailSourceLine', nt.source, n.id)) : `ID: ${escHtml(n.id)}`}</p>
-    ${crossMapLinkHtml(n.id)}
+    ${crossMapLinkHtml(n.id)}${loadCommonNodes ? '<template class="common-slot"></template>' : ''}
     ${sourceLinkHtml(n)}
     ${lineageButtonShown(n.id) ? `<button type="button" id="lineageBtn" aria-pressed="${lineageView !== null}">${escHtml(tOr(lang, 'lineageBtn', LINEAGE_STRINGS[lang].lineageBtn))}</button>` : ''}
     <p>${escHtml(t(lang, 'detailRelHeading', Boolean(rel)))}</p><ul>${rel}</ul>
@@ -2412,6 +2436,7 @@ function renderDetail(n) {
   document.getElementById('detailClose').addEventListener('click', clearSelection);
   document.getElementById('lineageBtn')?.addEventListener('click', toggleLineage);
   setSheetStage(sheetStage);
+  if (loadCommonNodes) showCommonLinks(n.id);
 }
 function setSheetStage(next) {
   sheetStage = next;
