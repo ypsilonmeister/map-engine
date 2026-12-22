@@ -10,6 +10,7 @@ export const PAIR_COMPARE_STRINGS = Object.freeze({
     compareWaitingBody: name => `「${name}」と比べる球をもう1つタップしてください。`,
     compareResultTitle: (a, b) => `${a} と ${b}`,
     compareDirect: count => `直接の関係（${count}件）`,
+    compareSep: '：',
     compareNone: '直接の関係なし',
     compareNoBasis: '根拠文の記載なし',
     compareCommon: count => `共通の隣接ノード（${count}件）`,
@@ -22,6 +23,7 @@ export const PAIR_COMPARE_STRINGS = Object.freeze({
     compareWaitingBody: name => `Tap one more sphere to compare with “${name}”.`,
     compareResultTitle: (a, b) => `${a} and ${b}`,
     compareDirect: count => `Direct relations (${count})`,
+    compareSep: ': ',
     compareNone: 'No direct relation',
     compareNoBasis: 'No basis text recorded',
     compareCommon: count => `Shared neighbors (${count})`,
@@ -76,7 +78,7 @@ export function pairPanelHtml(state, { edges, nameOf, typeOf, basisOf, text }) {
   const { direct, common } = comparePair(edges, state.a, state.b);
   const relations = direct.length
     ? `<p>${esc(text('compareDirect', direct.length))}</p><ul class="pair-direct">${direct.map(e =>
-      `<li><strong>${esc(typeOf(e))}</strong>：${esc(nameOf(e.s))} → ${esc(nameOf(e.t))}<br>${
+      `<li><strong>${esc(typeOf(e))}</strong>${esc(text('compareSep'))}${esc(nameOf(e.s))} → ${esc(nameOf(e.t))}<br>${
         esc(basisOf(e) || text('compareNoBasis'))}</li>`).join('')}</ul>`
     : `<p class="pair-none">${esc(text('compareNone'))}</p>`;
   const shared = common.length

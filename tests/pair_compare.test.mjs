@@ -58,6 +58,10 @@ test('英語表示の関係なし', () => {
   assert.ok(plain(view('A', 'E', { lang: 'en' })).includes('No direct relation'));
 });
 
+test('英語表示の直接の辺あり: 区切りは半角コロン', () => {
+  assert.ok(plain(view('A', 'B', { lang: 'en' })).includes('種t1: 名A → 名B'));
+});
+
 test('相手待ちの表示', () => {
   assert.deepEqual(plain(view('A', null)), [
     '相手の球をタップ：名A', '「名A」と比べる球をもう1つタップしてください。', '照合をやめる',
