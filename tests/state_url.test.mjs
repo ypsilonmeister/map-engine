@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   STATE_STRINGS, validateState, makeState, encodeState, decodeState, parseStateFragment, buildStateUrl,
-  restoreView, bookmarkStorageKey, parseBookmarks, addBookmark, removeBookmark, BOOKMARK_NAME_MAX,
+  restoreView, restoreYear, bookmarkStorageKey, parseBookmarks, addBookmark, removeBookmark, BOOKMARK_NAME_MAX,
 } from '../state_url.js';
 
 const S = { c: [0, 34, 128], t: [1.5, -2, 0], n: 'ノード/1+a?', y: -350 };
@@ -14,6 +14,22 @@ test('符号化は base64url(JSON) で、往復すると一致する（日本語
   assert.match(encodeState(S), /^[A-Za-z0-9_-]+$/);
   assert.deepEqual(decodeState(encodeState(S)), S);
   assert.deepEqual(decodeState(encodeState({ ...S, n: null })), { ...S, n: null });
+});
+
+test('年代「はじまり」（-Infinity）は共有URLとしおりの往復で戻る', () => {
+  const view = { position: { x: 0, y: 20, z: 90 }, target: { x: 0, y: 0, z: 0 }, selectedId: null };
+  const state = makeState({ ...view, year: -Infinity });
+  assert.ok(Number.isFinite(state.y));
+  const shared = parseStateFragment(new URL(buildStateUrl('https://e.example/', state)).hash).state;
+  const [bookmark] = parseBookmarks(JSON.stringify(addBookmark([], 'a', state)));
+  for (const restored of [shared, bookmark.state]) {
+    assert.deepEqual(restored, state);
+    for (const min of [-3000, 0, 1900]) assert.equal(restoreYear(restored.y, min), -Infinity);
+  }
+});
+
+test('restoreYear: スライダー最小値以上の年代はそのまま', () => {
+  for (const y of [-3000, -350, 2022]) assert.equal(restoreYear(y, -3000), y);
 });
 
 test('復号できない・形が違う入力は null（例外にしない）', () => {
@@ -76,6 +92,12 @@ test('しおり: キー、追加・上書き・削除、壊れた保存値', () 
   assert.deepEqual(parseBookmarks(JSON.stringify(list)), list);
   for (const raw of [null, '{', '{}', '"x"']) assert.deepEqual(parseBookmarks(raw), []);
   assert.deepEqual(parseBookmarks(JSON.stringify([null, { name: 'a' }, { name: 1, state: S }, list[0]])), [list[0]]);
+});
+
+test('app.js: 状態の適用はエポックカードを閉じる前に自動回転の保持を破棄する', () => {
+  const src = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const body = src.slice(src.indexOf('function applyViewState('), src.indexOf('function settleViewState('));
+  assert.match(body, /epochAutoRotateHold = null;\s*epochDialog\.close\(\);/);
 });
 
 test('文言は ja/en で同じキーを持ち、app.js の追加箇所に日本語リテラルが無い', () => {

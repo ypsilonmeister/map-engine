@@ -26,6 +26,8 @@ export const STATE_STRINGS = Object.freeze({
 export const BOOKMARK_NAME_MAX = 80;
 const COORD_LIMIT = 1e5;      // これを超える座標は壊れた入力とみなす
 const ENCODED_MAX = 4096;     // #s= の値の長さの上限
+// 年代「はじまり」（-Infinity）は JSON で null になるので、有限の値で保存する
+const PROLOGUE_Y = -Number.MAX_SAFE_INTEGER;
 
 const isCoord = v => Array.isArray(v) && v.length === 3
   && v.every(x => Number.isFinite(x) && Math.abs(x) <= COORD_LIMIT);
@@ -47,9 +49,12 @@ export function makeState({ position, target, selectedId, year }) {
     c: [position.x, position.y, position.z].map(round),
     t: [target.x, target.y, target.z].map(round),
     n: selectedId ?? null,
-    y: year,
+    y: year === -Infinity ? PROLOGUE_Y : year,
   };
 }
+
+/** 保存された年代 → 復元する年代。スライダー最小値より小さければ「はじまり」（-Infinity） */
+export const restoreYear = (y, sliderMin) => (y < sliderMin ? -Infinity : y);
 
 export function encodeState(state) {
   const bytes = new TextEncoder().encode(JSON.stringify(state));

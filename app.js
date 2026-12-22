@@ -50,7 +50,7 @@ import {
 } from './year_hist.js';
 import { getLang, onLangChange } from './lang.js';
 import {
-  STATE_STRINGS, BOOKMARK_NAME_MAX, makeState, parseStateFragment, buildStateUrl, restoreView,
+  STATE_STRINGS, BOOKMARK_NAME_MAX, makeState, parseStateFragment, buildStateUrl, restoreView, restoreYear,
   bookmarkStorageKey, parseBookmarks, normalizeBookmarkName, addBookmark, removeBookmark,
 } from './state_url.js';
 import {
@@ -2780,6 +2780,8 @@ function applyViewState(state, id = state.n) {
   dismissIntro();
   if (epochDialog.open) {
     epochQueue.length = 0;
+    // close イベントは非同期。後から自動回転を戻されると視点がずれるので、先に破棄する
+    epochAutoRotateHold = null;
     epochDialog.close();
   }
   if (playing) {
@@ -2788,7 +2790,7 @@ function applyViewState(state, id = state.n) {
   }
   clearHistHighlight();
   endLineage({ apply: false });
-  setPlayYear(state.y);
+  setPlayYear(restoreYear(state.y, Number(slider.min)));
   applyTime({ suppressSpawn: reducedMotion || bakedStart });
   const n = id === null ? undefined : byId.get(id);
   if (n) selectNode(n);
