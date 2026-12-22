@@ -5,7 +5,8 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LABEL, LABEL_MIN_OPACITY, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
 import { GROUP_COLORS, EDGE_STYLES, THEME, hexColor, applyPalette, applyTheme } from './map_style.js';
-import { createEdgeBatch } from './edge_batch.js';
+import { createEdgeBatch, applyBrokenShader } from './edge_batch.js';
+import { resolveBrokenEdges } from './broken_edges.js';
 import { edgeAlphas, EDGE_WIDTH_DEFAULT, resolveNormalAlphaScale } from './edge_style.js';
 import { layoutLabels, createLabelStore, labelScale, labelTier, createReleaseMemory, createLineageLabelMemory, forcesSearchHits, TIER } from './label_layout.js';
 import {
@@ -364,6 +365,8 @@ guideLine.renderOrder = 1;
 guideLine.visible = false;
 scene.add(guideLine);
 let guideLineType = null;
+// 断絶の辺が主役のときに差し替える材質（初めて必要になったときに作る）
+let guideBrokenMat = null;
 
 // ライティング（立体感）
 scene.add(new THREE.AmbientLight(0x8899bb, 0.55));
@@ -566,25 +569,32 @@ scene.add(contextDots);
 const EDGE_WIDTH = { ...EDGE_WIDTH_DEFAULT, ...CONFIG.EDGE_WIDTH };
 const EDGE_NORMAL_ALPHA_SCALE = resolveNormalAlphaScale(CONFIG.EDGE_NORMAL_ALPHA_SCALE);
 const edgeType = e => (EDGE_STYLES[e.type] ? e.type : EDGE_DEFAULT);
-const edgeCounts = new Map();
+// 断絶の淵（#25）。config が宣言した辺だけを別のバッチに分ける。?broken=off で無効
+const brokenResolved = resolveBrokenEdges(CONFIG.BROKEN_EDGES, data.edges);
+for (const w of brokenResolved.warnings) console.warn(w);
+const brokenEdges = new Set(new URLSearchParams(location.search).get('broken') === 'off' ? [] : brokenResolved.edges);
+const batchSpecs = new Map(); // バッチのキー → { type, broken, count }
 const edgeObjs = data.edges.map(e => {
   const type = edgeType(e);
-  const slot = edgeCounts.get(type) ?? 0;
-  edgeCounts.set(type, slot + 1);
-  return { edge: e, type, slot, appear: 0, timeVisible: false, dim: 1 };
+  const broken = brokenEdges.has(e);
+  const batchKey = JSON.stringify([type, broken]);
+  if (!batchSpecs.has(batchKey)) batchSpecs.set(batchKey, { type, broken, count: 0 });
+  const slot = batchSpecs.get(batchKey).count++;
+  return { edge: e, type, batchKey, slot, appear: 0, timeVisible: false, dim: 1 };
 });
 const edgeBatches = new Map();
 {
   const resolution = new THREE.Vector2(Math.max(stage.clientWidth, 1), Math.max(stage.clientHeight, 1));
-  for (const [type, count] of edgeCounts) {
+  for (const [batchKey, { type, broken, count }] of batchSpecs) {
     const style = EDGE_STYLES[type];
-    const batch = createEdgeBatch({ count, style, widths: EDGE_WIDTH, resolution });
-    edgeBatches.set(type, batch);
+    const batch = createEdgeBatch({ count, style, widths: EDGE_WIDTH, resolution,
+      broken: broken ? { reduced: reducedMotion } : null });
+    edgeBatches.set(batchKey, batch);
     for (const layer of batch.layers) scene.add(layer.mesh);
-    if (style.dash) perf.count('lineDistanceAlloc');
+    if (style.dash && !broken) perf.count('lineDistanceAlloc');
   }
   for (const rec of edgeObjs) {
-    edgeBatches.get(rec.type).write(rec.slot, pos.get(rec.edge.s), pos.get(rec.edge.t));
+    edgeBatches.get(rec.batchKey).write(rec.slot, pos.get(rec.edge.s), pos.get(rec.edge.t));
   }
   for (const batch of edgeBatches.values()) batch.flushPositions();
 }
@@ -616,7 +626,7 @@ flowDots.frustumCulled = false;
 flowDots.visible = false;
 scene.add(flowDots);
 // 粒の色は辺の種別色を白へ半分寄せる
-const flowTint = new Map([...edgeBatches.keys()].map(type =>
+const flowTint = new Map([...new Set(edgeObjs.map(r => r.type))].map(type =>
   [type, new THREE.Color(EDGE_STYLES[type].color).lerp(new THREE.Color(0xffffff), 0.5)]));
 let flowState = { selectedId: null, tau: 0 };
 let flowCount = 0;
@@ -2137,6 +2147,7 @@ function resize() {
   renderer.setSize(w, h);
   camera.aspect = w / h;
   guideLineMat.resolution.set(w, h);
+  guideBrokenMat?.resolution.set(w, h);
   for (const batch of edgeBatches.values()) {
     for (const layer of batch.layers) layer.mat.resolution.set(w, h);
   }
@@ -2651,7 +2662,7 @@ function syncPositions() {
   for (const rec of edgeObjs) {
     const e = rec.edge;
     if (!_changedIds.has(e.s) && !_changedIds.has(e.t)) continue;
-    edgeBatches.get(rec.type).write(rec.slot, pos.get(e.s), pos.get(e.t));
+    edgeBatches.get(rec.batchKey).write(rec.slot, pos.get(e.s), pos.get(e.t));
   }
   for (const batch of edgeBatches.values()) {
     const uploaded = batch.flushPositions();
@@ -2677,6 +2688,9 @@ function syncPositions() {
 // 動きを減らす設定の動的切替
 reducedQuery.addEventListener('change', ev => {
   reducedMotion = ev.matches;
+  for (const batch of edgeBatches.values()) batch.setReduced(reducedMotion);
+  if (guideBrokenMat) guideBrokenMat.uniforms.brokenStatic.value = reducedMotion ? 1 : 0;
+  invalidate();
   guideState = Guide.setReduced(guideState, reducedMotion);
   updateEpochCard(card => EpochAuto.setReduced(card, reducedMotion));
   if (reducedMotion) {
@@ -3328,9 +3342,23 @@ function updateGuideLineVerts(idA, idB) {
   }
 }
 
-function updateGuideLine(idA, idB, type) {
+function brokenGuideMaterial(type) {
+  if (!guideBrokenMat) {
+    guideBrokenMat = new LineMaterial({ transparent: true, resolution: guideLineMat.resolution.clone() });
+    applyBrokenShader(guideBrokenMat, reducedMotion);
+  }
+  const st = EDGE_STYLES[type] ?? EDGE_STYLES[EDGE_DEFAULT];
+  guideBrokenMat.color.setHex(st.color);
+  guideBrokenMat.linewidth = st.guideWidth ?? 4;
+  return guideBrokenMat;
+}
+
+function updateGuideLine(idA, idB, type, edge) {
   setGuideLineStyle(type);
-  updateGuideLineVerts(idA, idB);
+  const broken = brokenEdges.has(edge);
+  guideLine.material = broken ? brokenGuideMaterial(type) : guideLineMat;
+  // 断絶の表現は向きを持つので、ストーリーの順ではなく辺の始点→終点に合わせる
+  updateGuideLineVerts(broken ? edge.s : idA, broken ? edge.t : idB);
   guideLine.visible = true;
 }
 
@@ -3776,7 +3804,7 @@ frame = (rawDt, takeInvalidation) => {
   if (inGuideFocus && activeCur) {
     const { idA, idB, edge, story, step } = activeCur;
     const type = edge?.type ?? story.edgeTypes[step];
-    updateGuideLine(idA, idB, type);
+    updateGuideLine(idA, idB, type, edge);
 
     camera.getWorldDirection(_camDir);
     const camPos = camera.position;
@@ -4031,7 +4059,7 @@ frame = (rawDt, takeInvalidation) => {
     rec.lineageAlpha = lineageAlpha;
     const eo = edgeOverride(epochPulse, e.s, e.t, reducedMotion);
     const baseDim = eo?.dim ?? rec.dim;
-    edgeBatches.get(rec.type).setAlpha(rec.slot, lineageAlpha
+    edgeBatches.get(rec.batchKey).setAlpha(rec.slot, lineageAlpha
       ?? edgeAlphaOf(rec, edgeMode, filterActive ? baseDim * mapFilterEdgeFactor(filterCoef, e) : baseDim, activeCur, passedPairs, eo?.pulse ?? 1));
   }
   for (const batch of edgeBatches.values()) batch.flushAlphas();
