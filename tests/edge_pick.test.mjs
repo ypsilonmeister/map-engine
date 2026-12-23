@@ -85,5 +85,10 @@ test('札の文言は ja/en でキーがそろい、空でない', () => {
 // app.js は DOM と three.js に依存して読み込めないため、配線はソースで確かめる。
 test('クリックはノードの判定を線より先に行う', () => {
   const src = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  assert.match(src, /const picked = pickNode\(ev\);\s*if \(picked\) \{ selectNode\(picked\); return; \}\s*const rec = pickEdgeAt\(/);
+  // 照合台（#23）のタップ処理が間に入るため、隣接でなく順序で確かめる:
+  // ノードに当たれば線を調べる前に selectNode で return し、線の判定はその後ろにあること
+  const pickedAt = src.indexOf('const picked = pickNode(ev);');
+  const selectAt = src.indexOf('if (picked) { selectNode(picked); return; }');
+  const edgeAt = src.indexOf('const rec = pickEdgeAt(');
+  assert.ok(pickedAt >= 0 && selectAt > pickedAt && edgeAt > selectAt);
 });

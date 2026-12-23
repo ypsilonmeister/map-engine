@@ -82,6 +82,7 @@ import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } 
 import { CROSS_MAP_STRINGS, reduceFragment, resolveCrossMapLink } from './cross_map.js';
 import { createCommonNodeLoader, peerSlugs, resolveCommonLinks } from './common_nodes.js';
 import { SOURCE_LINK_STRINGS } from './source_link.js';
+import { PAIR_COMPARE_STRINGS, pairCompareTap, pairPanelHtml } from './pair_compare.js';
 import {
   POSTER_STRINGS, buildLegendSections, yearRange, posterScale, layoutPoster, drawPosterOps, posterFileName,
 } from './poster.js';
@@ -728,6 +729,8 @@ const playIconEl = playBtn.querySelector('.play-icon');
 const playTextEl = playBtn.querySelector('.play-text');
 let playing = false;
 let selectedId = null;
+// 二点の照合台（#23）。照合中の selectedId は起点（compare.a）のまま
+let compare = null;
 let selectedEdge = null; // 証拠票を出している辺（edgeObjs の要素）。ノードの選択とは排他
 let selectedEdgeAtTop = false;
 // フォーカス減光（#18）。未選択のときは focusKeep === null / focusLevel === 0 で、毎フレームの処理を持たない。
@@ -741,6 +744,8 @@ for (const w of lineageResolved.warnings) console.warn(w);
 const lineageTypes = new URLSearchParams(location.search).get('lineage') === 'off' ? null : lineageResolved.types;
 function lineageActive() { return lineageView !== null; }
 function focusIsEnabled() {
+  // 相手待ちの間は、どの球も選べるように減光しない
+  if (compare && compare.b === null) return false;
   return focusEnabled({ selectedId, guideActive: guideState.active, lineageActive: lineageActive() });
 }
 // 統合ビューの関係フィルター（#70 B2）。MAP_FILTER を宣言した地図だけチップが出る。
@@ -868,7 +873,9 @@ function neighborSet(id) {
 }
 function applyTime({ suppressSpawn = false } = {}) {
   const q = searchBox.value.trim().toLowerCase();
-  const nbrs = selectedId ? neighborSet(selectedId) : null;
+  // 照合中は近傍ではなく、結果の2点だけを残す（相手待ちは通常の未選択と同じ見え方）
+  const nbrs = compare ? (compare.b === null ? null : new Set([compare.a, compare.b]))
+    : selectedId ? neighborSet(selectedId) : null;
   let shown = 0;
   let visibilityChanged = false;
   for (const n of data.nodes) {
@@ -906,7 +913,7 @@ function applyTime({ suppressSpawn = false } = {}) {
     nodeObjs.get(id).neighbor = lineageView ? lineageView.result.nodes.has(id)
       : Boolean(nbrs?.has(id) || id === selectedEdge?.edge.s || id === selectedEdge?.edge.t);
   }
-  focusKeep = focusKeepSet(selectedId, data.edges, focusIsEnabled());
+  focusKeep = compare?.b != null ? nbrs : focusKeepSet(selectedId, data.edges, focusIsEnabled());
   for (const rec of edgeObjs) {
     const e = rec.edge;
     let dim = 1;
@@ -914,6 +921,8 @@ function applyTime({ suppressSpawn = false } = {}) {
     if (lineageView) {
       dim = LINEAGE_EDGE_DIM;
       rec.lineage = lineageView.result.edges.has(e);
+    } else if (compare) {
+      if (compare.b !== null) dim = (nbrs.has(e.s) && nbrs.has(e.t)) ? 1.5 : 0.06;
     } else if (selectedId) dim = (e.s === selectedId || e.t === selectedId) ? 1.5 : 0.06;
     else if (selectedEdge) dim = rec === selectedEdge ? EDGE_PICK.selectedDim : EDGE_PICK.othersDim;
     rec.dim = dim;
@@ -941,7 +950,7 @@ function syncLineageBtn() {
   if (btn) btn.setAttribute('aria-pressed', String(lineageView !== null));
 }
 function startLineage() {
-  if (lineageOn || selectedId === null || !lineageButtonShown(selectedId)) return;
+  if (compare || lineageOn || selectedId === null || !lineageButtonShown(selectedId)) return;
   clearHistHighlight();
   lineageLabelMemory.enter(labelStore, selectedId); // 系譜の階層が反映される前の表示集合
   lineageOn = true;
@@ -1958,6 +1967,7 @@ function startGuide(storyId, triggerEl) {
   }
   clearHistHighlight();
   endLineage();
+  if (compare) exitCompare();
 
   if (!guideState.active) {
     // 復元移動中に再開された場合は、復元を即座に完了させてから保存する
@@ -2135,6 +2145,15 @@ window.addEventListener('keydown', ev => {
   if (ev.key !== 'Escape' || lineageView === null || guideState.active || bookmarkDialog.open) return;
   ev.preventDefault();
   endLineage({ snap: true });
+});
+
+// 照合の Esc は起点の詳細へ戻る
+window.addEventListener('keydown', ev => {
+  if (ev.key !== 'Escape' || compare === null || guideState.active) return;
+  if (aboutDialog.open || epochDialog.open) return;
+  if (ev.target instanceof Element && ev.target.closest('input, textarea, select')) return;
+  ev.preventDefault();
+  exitCompare();
 });
 
 // キーボード操作（ガイド中のみ）
@@ -2408,6 +2427,47 @@ function sourceLinkHtml(n) {
   const text = tOr(lang, 'sourceLink', SOURCE_LINK_STRINGS[lang].sourceLink);
   return `<p class="cross-map-link"><a href="${escHtml(n.link)}" target="_blank" rel="noopener">${escHtml(text)}</a></p>`;
 }
+function sheetBarHtml() {
+  return `<div class="sheet-bar"><button type="button" class="sheet-handle"></button>
+    <button id="detailClose" class="close-btn" aria-label="${escHtml(t(lang, 'closeBtn'))}">×</button></div>`;
+}
+// ---- 二点の照合台（#23） ----
+function compareText(key, ...args) {
+  return tOr(lang, key, PAIR_COMPARE_STRINGS[lang][key], ...args);
+}
+function renderCompare() {
+  detail.innerHTML = sheetBarHtml() + pairPanelHtml(compare, {
+    edges: data.edges,
+    nameOf: id => nodeText(lang, byId.get(id)).name,
+    typeOf: e => typeLabel(lang, e.type),
+    basisOf: e => edgeBasis(lang, e),
+    text: compareText,
+  });
+  detail.classList.add('open');
+  document.getElementById('detailClose').addEventListener('click', clearSelection);
+  document.getElementById('compareExit').addEventListener('click', exitCompare);
+  document.getElementById('compareAgain')?.addEventListener('click', startCompare);
+  setSheetStage(sheetStage);
+}
+// 相手待ちはシートを縮めて地図を空け、結果は広げて読めるようにする
+function setCompare(next) {
+  compare = next;
+  wikiSeq++; // 読込中の Wikipedia 要約が照合の表示に混ざらないようにする
+  sheetStage = next.b === null ? 'peek' : 'normal';
+  sheetManual = false;
+  detail.scrollTop = 0;
+  renderCompare();
+  applyTime({ suppressSpawn: true });
+}
+function startCompare() {
+  clearHistHighlight();
+  endLineage({ apply: false });
+  setCompare({ a: selectedId, b: null });
+}
+// 起点ノードの通常の詳細へ戻る
+function exitCompare() {
+  selectNode(byId.get(compare.a));
+}
 function renderDetail(n) {
   const nt = nodeText(lang, n);
   const rel = data.edges.filter(e => e.s === n.id || e.t === n.id)
@@ -2419,8 +2479,7 @@ function renderDetail(n) {
     }).join('');
   const yearLabel = formatYear(n.year, lang);
   const conf = n.yearConf ? confLabel(lang, n.yearConf) : '';
-  detail.innerHTML = `<div class="sheet-bar"><button type="button" class="sheet-handle"></button>
-    <button id="detailClose" class="close-btn" aria-label="${escHtml(t(lang, 'closeBtn'))}">×</button></div>
+  detail.innerHTML = `${sheetBarHtml()}
     <h2>${escHtml(nt.name)}</h2>
     <p>${escHtml(nt.desc)}</p>
     ${nt.epoch ? `<p class="epoch">📖 ${escHtml(nt.epoch)}</p>` : ''}
@@ -2430,11 +2489,13 @@ function renderDetail(n) {
     ${crossMapLinkHtml(n.id)}${loadCommonNodes ? '<template class="common-slot"></template>' : ''}
     ${sourceLinkHtml(n)}
     ${lineageButtonShown(n.id) ? `<button type="button" id="lineageBtn" aria-pressed="${lineageView !== null}">${escHtml(tOr(lang, 'lineageBtn', LINEAGE_STRINGS[lang].lineageBtn))}</button>` : ''}
+    <button type="button" id="compareBtn" class="pair-btn">${escHtml(compareText('compareBtn'))}</button>
     <p>${escHtml(t(lang, 'detailRelHeading', Boolean(rel)))}</p><ul>${rel}</ul>
     <div id="wikiSection" class="wiki"></div>`;
   detail.classList.add('open');
   document.getElementById('detailClose').addEventListener('click', clearSelection);
   document.getElementById('lineageBtn')?.addEventListener('click', toggleLineage);
+  document.getElementById('compareBtn').addEventListener('click', startCompare);
   setSheetStage(sheetStage);
   if (loadCommonNodes) showCommonLinks(n.id);
 }
@@ -2486,6 +2547,7 @@ detail.addEventListener('click', ev => {
 function clearSelection() {
   dropEdgeSelection();
   endLineage({ apply: false });
+  compare = null;
   selectedId = null;
   wikiSeq++;
   renderDetailDefault();
@@ -2499,6 +2561,11 @@ renderer.domElement.addEventListener('click', ev => {
   if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
   // ノードの判定を常に先にする。球に当たらなかったときだけ線を調べる
   const picked = pickNode(ev);
+  const tap = pairCompareTap(compare, picked?.id ?? null);
+  if (tap.handled) {
+    if (tap.state !== compare) setCompare(tap.state);
+    return;
+  }
   if (picked) { selectNode(picked); return; }
   const rec = pickEdgeAt(ev, ev.pointerType || downPointerType);
   clearHistHighlight();
@@ -2572,6 +2639,7 @@ window.addEventListener('keydown', ev => {
 
 function selectNode(n) {
   clearHistHighlight();
+  compare = null;
   dropEdgeSelection();
   if (lineageOn) {
     if (n.id !== selectedId) {
@@ -2748,7 +2816,9 @@ onLangChange(nextLang => {
   renderStateUi();
   if (histEnabled) updateHistLabel();
   applyTime({ suppressSpawn: true }); // ラベル差し替えの再描画もここで要求される
-  if (selectedId && byId.has(selectedId)) {
+  if (compare) {
+    renderCompare();
+  } else if (selectedId && byId.has(selectedId)) {
     const n = byId.get(selectedId);
     renderDetail(n);
     loadWiki(n);
@@ -3738,7 +3808,7 @@ function applyQuality() {
 function flowActiveEdges() {
   if (!edgeFlowEnabled) return [];
   return flowEdges(edgeObjs, {
-    selectedId, degree, reduced: reducedMotion, guideActive: guideState.active,
+    selectedId: compare ? null : selectedId, degree, reduced: reducedMotion, guideActive: guideState.active,
     epochActive: epochPulse !== null,
     lineageActive: lineageActive(),
   });
@@ -4186,7 +4256,7 @@ frame = (rawDt, takeInvalidation) => {
       if (vis) {
         const ov = nodeOverride(epochPulse, id, { reduced: reducedMotion, major: o.major });
         const isIntroHighlight = !ov && id === introHighlightId && introPulse > 0;
-        const selected = !ov && id === selectedId;
+        const selected = !ov && (id === selectedId || id === compare?.b);
         const hovered = !ov && id === hoveredId;
         const searchHit = !ov && o.searchHit;
         const dim = ov ? ov.dim : o.dim;

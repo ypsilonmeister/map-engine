@@ -576,7 +576,8 @@ body.guide-active #detail { display: none; }
 }
 #detail .close-btn:hover { color: #fff; }
 #detail h2 { font-size: 15px; margin: 0 0 6px; }
-#detail #lineageBtn {
+#detail #lineageBtn,
+#detail .pair-btn {
   display: inline-block;
   margin: 4px 0 8px;
   padding: 6px 12px;
@@ -589,9 +590,15 @@ body.guide-active #detail { display: none; }
   font-size: 13px;
   cursor: pointer;
 }
-#detail #lineageBtn:hover { background: rgba(var(--accent-rgb), .15); }
+#detail #lineageBtn:hover,
+#detail .pair-btn:hover { background: rgba(var(--accent-rgb), .15); }
 #detail #lineageBtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #07101f; }
-#detail #lineageBtn:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+#detail #lineageBtn:focus-visible,
+#detail .pair-btn:focus-visible,
+#detail .pair-common summary:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+#detail .pair-none { font-size: 14px; font-weight: 700; }
+#detail .pair-common { margin: 4px 0 8px; color: #9aa3bd; font-size: 12px; }
+#detail .pair-common summary { min-height: 44px; line-height: 44px; cursor: pointer; }
 #detail .note { color: #9aa3bd; font-size: 12px; }
 #detail ul { padding-left: 16px; margin: 6px 0; }
 #detail li { margin: 3px 0; }
