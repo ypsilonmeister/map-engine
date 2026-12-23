@@ -210,6 +210,7 @@ label { font-size: 13px; color: #c6cbdd; display: inline-flex; align-items: cent
   margin-right: 5px;
   box-shadow: 0 0 6px rgba(255, 255, 255, .35);
 }
+.legend .shape-sw { width: 12px; height: 12px; margin-right: 5px; vertical-align: -1px; }
 .legend .ln { display: inline-block; width: 22px; margin-right: 5px; border-top: 3px solid #ccc; }
 .legend .ln.dash { border-top-style: dashed; }
 .legend .ln.dot { border-top-style: dotted; }
@@ -263,6 +264,8 @@ label { font-size: 13px; color: #c6cbdd; display: inline-flex; align-items: cent
   cursor: pointer;
 }
 .map-btn:hover { background: rgba(var(--surface-rgb), .88); }
+/* ポスター書き出し（#28）: 「全体へ戻る」の下 */
+#posterBtn { top: 64px; }
 
 /* 照合エラー表示 */
 #guideError {
@@ -625,7 +628,8 @@ body.guide-active #detail { display: none; }
 .label-sprite { pointer-events: none; }
 
 /* ---- 説明ダイアログ (<dialog>) ---- */
-dialog#aboutDialog {
+dialog#aboutDialog,
+dialog#bookmarkDialog {
   width: min(520px, calc(100vw - 24px));
   max-height: calc(100dvh - 32px);
   overflow: auto;
@@ -638,10 +642,13 @@ dialog#aboutDialog {
   font-size: 14px;
   line-height: 1.65;
 }
-dialog#aboutDialog h2 { margin: 0 0 10px; font-size: 18px; color: #fff; }
+dialog#aboutDialog h2,
+dialog#bookmarkDialog h2 { margin: 0 0 10px; font-size: 18px; color: #fff; }
 dialog#aboutDialog p { margin: 0 0 10px; }
-dialog#aboutDialog .note { color: #a7b1cc; font-size: 13px; }
-dialog#aboutDialog .dialog-actions {
+dialog#aboutDialog .note,
+dialog#bookmarkDialog .note { color: #a7b1cc; font-size: 13px; }
+dialog#aboutDialog .dialog-actions,
+dialog#bookmarkDialog .dialog-actions {
   margin-top: 14px;
   display: flex;
   justify-content: flex-end;
@@ -655,6 +662,29 @@ dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+/* ---- 状態の保存・共有（共有URL・視点しおり） ---- */
+.state-row button,
+#bookmarkDialog button,
+#bookmarkDialog input {
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 13px;
+  color: #e8eaf2;
+  background: rgba(var(--field-rgb), .75);
+  border: 1px solid rgba(var(--line-rgb), .35);
+  border-radius: 10px;
+}
+.state-row button,
+#bookmarkDialog button { cursor: pointer; font-weight: 600; }
+.share-status { font-size: 13px; color: #c6cbdd; }
+.share-url { flex: 1 1 100%; min-width: 0; min-height: 36px; font-size: 12px; }
+.bookmark-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.bookmark-form label { flex: 1 1 200px; }
+.bookmark-form input { flex: 1; min-width: 0; }
+.bookmark-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.bookmark-list li { display: flex; gap: 6px; }
+#bookmarkDialog .bookmark-load { flex: 1; min-width: 0; text-align: start; overflow-wrap: anywhere; }
 
 /* ---- エポックダイアログ (<dialog>) ---- */
 dialog#epochDialog {
@@ -814,6 +844,7 @@ dialog#epochDialog .epoch-progress.is-held .epoch-progress-fill { opacity: .45; 
   .epoch-toggle { min-height: 44px; }
 
   .map-btn { top: 8px; left: 8px; }
+  #posterBtn { top: 60px; }
   #guideError { top: 8px; font-size: 12px; padding: 6px 10px; }
 
   #intro {
@@ -979,3 +1010,48 @@ dialog#epochDialog .epoch-progress.is-held .epoch-progress-fill { opacity: .45; 
 .legend .legend-map { font-size: 12px; font-weight: 700; color: #e8ecf8; align-self: center; margin: 0 2px 0 8px; }
 .legend .chip.dim { opacity: .35; }
 #legendToggle { cursor: pointer; font: inherit; }
+
+/* ---- 線の証拠票（#24） ---- */
+#edgeCard {
+  position: absolute;
+  z-index: 24;
+  left: 12px;
+  bottom: 12px;
+  box-sizing: border-box;
+  width: min(360px, calc(100% - 24px));
+  max-height: 45%;
+  overflow-y: auto;
+  padding: 10px 14px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #e8eaf2;
+  background: rgba(var(--sheet-rgb), .92);
+  border: 1px solid rgba(var(--line-rgb), .4);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+#edgeCard[hidden] { display: none; }
+#mapArea.year-hist-on #edgeCard { bottom: calc(12px + var(--year-hist-h)); }
+#edgeCard p { margin: 4px 0 0; }
+#edgeCard .edge-card-close {
+  float: right;
+  width: 44px;
+  height: 44px;
+  margin: -8px -12px 0 4px;
+  font-size: 20px;
+  color: #c9d0e6;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+#edgeCard .edge-card-pair { font-weight: 700; }
+#edgeCard .edge-card-head { margin-top: 8px; font-size: 11px; color: #9aa3bd; }
+#edgeCard .edge-card-basis { margin-top: 0; }
+#edgeCard .edge-card-basis.is-missing { color: #9aa3bd; font-style: italic; }
+#edgeCard .edge-card-source { font-size: 12px; color: #9aa3bd; }
+@media (max-width: 720px) {
+  #edgeCard { left: 8px; right: 8px; bottom: 8px; width: auto; }
+  #mapArea.year-hist-on #edgeCard { bottom: calc(8px + var(--year-hist-h)); }
+  /* 下側の線を選んだときは上に出して、選んだ線を隠さない（左上の「全体へ戻る」は避ける） */
+  #edgeCard.at-top, #mapArea.year-hist-on #edgeCard.at-top { top: 60px; bottom: auto; }
+}

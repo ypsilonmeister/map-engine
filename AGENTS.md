@@ -48,8 +48,8 @@ edges_merged.csv の列:
 - `EDGE_STYLES` — 種別ごとの線の色・太さ・破線
 - `STRINGS`（ja / en）— 画面文言。**index.html の data-i18n キーと過不足なく一致させること**（片方だけ変えると起動に失敗します）
 - `CONF_LABELS` — 年確度のラベル（ja / en）。エンジンが名前で import するので、欠けると起動自体に失敗します
-- `STORAGE_KEY` / `PLAY_STEP` / `EN_GUIDE_CHARS_PER_SEC` / `LINEAGE_TYPES`（「系譜をたどる」でたどる辺種別）/ `EDGE_DEFAULT` / `EDGE_DIMMED`
-- 任意: `UI_CSS`（地図側CSSで見た目を上書き）、`BACKGROUND_TEXTURE`、`CROSS_MAP_LINKS` と `CROSS_MAP_NAMES`（他地図のノードへのリンク）、`INTRO_HIGHLIGHT_NODE` / `START_STORY`
+- `STORAGE_KEY` / `PLAY_STEP` / `EN_GUIDE_CHARS_PER_SEC` / `LINEAGE_TYPES`（「系譜をたどる」でたどる辺種別） / `BROKEN_EDGES`（かすれて消える線にする断絶の辺。`{ s, t, type }` の配列）/ `EDGE_DEFAULT` / `EDGE_DIMMED`
+- 任意: `UI_CSS`（地図側CSSで見た目を上書き）、`BACKGROUND_TEXTURE`、`CROSS_MAP_LINKS` と `CROSS_MAP_NAMES`（他地図のノードへのリンク）、`CROSS_MAP_PEERS`（共通ノードを自動でリンクする相手地図の slug 配列）、`INTRO_HIGHLIGHT_NODE` / `START_STORY`
 
 ## ビルドと検証
 

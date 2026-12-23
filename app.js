@@ -5,7 +5,8 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LABEL, LABEL_MIN_OPACITY, isMajor, labelEmphasis, labelOpacity } from './label_opacity.js';
 import { GROUP_COLORS, EDGE_STYLES, THEME, hexColor, applyPalette, applyTheme } from './map_style.js';
-import { createEdgeBatch } from './edge_batch.js';
+import { createEdgeBatch, applyBrokenShader } from './edge_batch.js';
+import { resolveBrokenEdges } from './broken_edges.js';
 import { edgeAlphas, EDGE_WIDTH_DEFAULT, resolveNormalAlphaScale } from './edge_style.js';
 import { layoutLabels, createLabelStore, labelScale, labelTier, createReleaseMemory, createLineageLabelMemory, forcesSearchHits, TIER } from './label_layout.js';
 import {
@@ -43,6 +44,9 @@ import { EDGE_FLOW, flowEdges, writeFlow, advanceFlow, flowNeedsFrame } from './
 import { eraNodeColors } from './era_shade.js';
 import { resolveMaterial } from './node_material.js';
 import {
+  NODE_SHAPES, FACE_TILT, SHAPE_STRINGS, resolveTypeShapes, assignShapes, shapeLegendRows, shapeIcon, pickSphere,
+} from './node_shape.js';
+import {
   resolveBackgroundTexture, loadTextureImage, gpuBytes, bgTextureEnabled,
 } from './background_texture.js';
 import { resolveUiCss, uiCssEnabled, attachUiCss } from './ui_css.js';
@@ -51,6 +55,10 @@ import {
   HIST, HIST_STRINGS, histBinCount, yearHistogram, binAtX, centroid, histVisible, easeOutCubic,
 } from './year_hist.js';
 import { getLang, onLangChange } from './lang.js';
+import {
+  STATE_STRINGS, BOOKMARK_NAME_MAX, makeState, parseStateFragment, buildStateUrl, restoreView, restoreYear,
+  bookmarkStorageKey, parseBookmarks, normalizeBookmarkName, addBookmark, removeBookmark,
+} from './state_url.js';
 import {
   FREEZE,
   coolingHeat,
@@ -68,8 +76,16 @@ import {
 } from './sheet_offset.js';
 import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } from './quality_auto.js';
 import { CROSS_MAP_STRINGS, reduceFragment, resolveCrossMapLink } from './cross_map.js';
+import { createCommonNodeLoader, peerSlugs, resolveCommonLinks } from './common_nodes.js';
 import { SOURCE_LINK_STRINGS } from './source_link.js';
 import { PAIR_COMPARE_STRINGS, pairCompareTap, pairPanelHtml } from './pair_compare.js';
+import {
+  POSTER_STRINGS, buildLegendSections, yearRange, posterScale, layoutPoster, drawPosterOps, posterFileName,
+} from './poster.js';
+import {
+  EDGE_PICK, tolerancePx, nodeGuardPx, clipSegmentNear, nodeBlocks, pickEdge, edgePickable, basisView,
+} from './edge_pick.js';
+import { createEdgeCard, EDGE_CARD_STRINGS } from './edge_card.js';
 import {
   STORAGE_KEY,
   t,
@@ -79,6 +95,7 @@ import {
   confLabel,
   nodeText,
   edgeBasis,
+  sourceLabel,
   localizeStories,
 } from './i18n.js';
 
@@ -361,6 +378,8 @@ guideLine.renderOrder = 1;
 guideLine.visible = false;
 scene.add(guideLine);
 let guideLineType = null;
+// 断絶の辺が主役のときに差し替える材質（初めて必要になったときに作る）
+let guideBrokenMat = null;
 
 // ライティング（立体感）
 scene.add(new THREE.AmbientLight(0x8899bb, 0.55));
@@ -402,7 +421,7 @@ function setupBackgroundTexture() {
         + `background-repeat:repeat;opacity:${cfg.opacity}`;
       stage.insertBefore(layer, renderer.domElement);
       renderer.domElement.style.position = 'relative';
-      Object.assign(bgTexture, { layer, tile: cfg.tile, opacity: cfg.opacity, width, height });
+      Object.assign(bgTexture, { layer, blob, tile: cfg.tile, opacity: cfg.opacity, width, height });
     })
     .catch(err => console.warn('BACKGROUND_TEXTURE not used:', err.message));
 }
@@ -487,6 +506,16 @@ const nodeObjs = new Map();
 const sphereKey = ([w, h]) => `${w}x${h}`;
 const sphereGeos = new Map(QUALITY_TIERS.map(q => [sphereKey(q.sphere), new THREE.SphereGeometry(1, ...q.sphere)]));
 const sphereGeo = sphereGeos.get(sphereKey(quality.settings.sphere));
+// ノードの形（Issue #27。割り当ては地図側 config.js の TYPE_SHAPES / NODE_TYPE_OF。宣言が無ければ全部球）
+const typeShapes = resolveTypeShapes(CONFIG.TYPE_SHAPES, CONFIG.NODE_TYPE_OF);
+for (const w of typeShapes.warnings) console.warn(w);
+const { shapes: nodeShapes, failure: shapeFailure } = assignShapes(data.nodes, typeShapes);
+if (shapeFailure) console.warn(shapeFailure);
+const shapeGeos = new Map(Object.entries(NODE_SHAPES)
+  .filter(([, d]) => d.geometry)
+  .map(([name, d]) => [name, new THREE[d.geometry](...d.args)]));
+const faceTilt = new THREE.Quaternion().setFromEuler(new THREE.Euler(FACE_TILT.x, FACE_TILT.y, 0));
+const faceMeshes = []; // カメラに向ける平たい形
 for (const n of data.nodes) {
   const deg = degree.get(n.id) ?? 0;
   const baseR = 1.0 + Math.sqrt(deg) * 0.5;
@@ -498,7 +527,9 @@ for (const n of data.nodes) {
     emissive: color, emissiveIntensity: 0.22, transparent: true, opacity: 0,
   });
   mat.emissive.multiplyScalar(material.emissive);
-  const m = new THREE.Mesh(sphereGeo, mat);
+  const { shape } = nodeShapes.get(n.id);
+  const m = new THREE.Mesh(shapeGeos.get(shape) ?? sphereGeo, mat);
+  if (NODE_SHAPES[shape].faceCamera) faceMeshes.push(m);
   m.scale.setScalar(0.0001);
   m.userData.node = n;
   grp.add(m);
@@ -519,7 +550,7 @@ for (const n of data.nodes) {
   grp.visible = false;
   scene.add(grp);
   nodeObjs.set(n.id, {
-    group: grp, mesh: m, label, glow, baseR, deg, major: isMajor(deg, n.group),
+    group: grp, mesh: m, shape, label, glow, baseR, deg, major: isMajor(deg, n.group),
     appear: 0, timeVisible: false, dim: 1, spawnLeft: 0, searchHit: false, neighbor: false,
     // 次の描画でのラベルの希望（高さ・不透明度・層）と、画面端への寄せ量（px）
     tag: { y: baseR + 1.5, opacity: 0, tier: TIER.normal }, nudgeX: 0, nudgeY: 0,
@@ -563,25 +594,32 @@ scene.add(contextDots);
 const EDGE_WIDTH = { ...EDGE_WIDTH_DEFAULT, ...CONFIG.EDGE_WIDTH };
 const EDGE_NORMAL_ALPHA_SCALE = resolveNormalAlphaScale(CONFIG.EDGE_NORMAL_ALPHA_SCALE);
 const edgeType = e => (EDGE_STYLES[e.type] ? e.type : EDGE_DEFAULT);
-const edgeCounts = new Map();
+// 断絶の淵（#25）。config が宣言した辺だけを別のバッチに分ける。?broken=off で無効
+const brokenResolved = resolveBrokenEdges(CONFIG.BROKEN_EDGES, data.edges);
+for (const w of brokenResolved.warnings) console.warn(w);
+const brokenEdges = new Set(new URLSearchParams(location.search).get('broken') === 'off' ? [] : brokenResolved.edges);
+const batchSpecs = new Map(); // バッチのキー → { type, broken, count }
 const edgeObjs = data.edges.map(e => {
   const type = edgeType(e);
-  const slot = edgeCounts.get(type) ?? 0;
-  edgeCounts.set(type, slot + 1);
-  return { edge: e, type, slot, appear: 0, timeVisible: false, dim: 1 };
+  const broken = brokenEdges.has(e);
+  const batchKey = JSON.stringify([type, broken]);
+  if (!batchSpecs.has(batchKey)) batchSpecs.set(batchKey, { type, broken, count: 0 });
+  const slot = batchSpecs.get(batchKey).count++;
+  return { edge: e, type, batchKey, slot, appear: 0, timeVisible: false, dim: 1 };
 });
 const edgeBatches = new Map();
 {
   const resolution = new THREE.Vector2(Math.max(stage.clientWidth, 1), Math.max(stage.clientHeight, 1));
-  for (const [type, count] of edgeCounts) {
+  for (const [batchKey, { type, broken, count }] of batchSpecs) {
     const style = EDGE_STYLES[type];
-    const batch = createEdgeBatch({ count, style, widths: EDGE_WIDTH, resolution });
-    edgeBatches.set(type, batch);
+    const batch = createEdgeBatch({ count, style, widths: EDGE_WIDTH, resolution,
+      broken: broken ? { reduced: reducedMotion } : null });
+    edgeBatches.set(batchKey, batch);
     for (const layer of batch.layers) scene.add(layer.mesh);
-    if (style.dash) perf.count('lineDistanceAlloc');
+    if (style.dash && !broken) perf.count('lineDistanceAlloc');
   }
   for (const rec of edgeObjs) {
-    edgeBatches.get(rec.type).write(rec.slot, pos.get(rec.edge.s), pos.get(rec.edge.t));
+    edgeBatches.get(rec.batchKey).write(rec.slot, pos.get(rec.edge.s), pos.get(rec.edge.t));
   }
   for (const batch of edgeBatches.values()) batch.flushPositions();
 }
@@ -613,7 +651,7 @@ flowDots.frustumCulled = false;
 flowDots.visible = false;
 scene.add(flowDots);
 // 粒の色は辺の種別色を白へ半分寄せる
-const flowTint = new Map([...edgeBatches.keys()].map(type =>
+const flowTint = new Map([...new Set(edgeObjs.map(r => r.type))].map(type =>
   [type, new THREE.Color(EDGE_STYLES[type].color).lerp(new THREE.Color(0xffffff), 0.5)]));
 let flowState = { selectedId: null, tau: 0 };
 let flowCount = 0;
@@ -622,18 +660,32 @@ const flowOwners = []; // 粒の添字 → { s, t }
 // ---- 凡例 ----
 const legend = document.getElementById('legend');
 let legendFilterCoef = null; // 統合フィルターの係数表の写し（凡例の淡く表示用。renderLegend が先に走るためここで宣言）
-function legendGroupChip(g) {
-  const col = GROUP_COLORS[g] ?? 0xffffff;
-  const s = document.createElement('span');
-  s.className = 'chip' + (legendGroupDimmed(legendFilterCoef, data.nodes, g) ? ' dim' : '');
-  s.innerHTML = `<span class="sw" style="background:${hexColor(col)}"></span>${escHtml(groupDisplayName(lang, g))}`;
-  return s;
+function legendGroupItem(g) {
+  return {
+    kind: 'group', label: groupDisplayName(lang, g), color: hexColor(GROUP_COLORS[g] ?? 0xffffff),
+    dim: legendGroupDimmed(legendFilterCoef, data.nodes, g),
+  };
 }
-function legendEdgeChip(typeKey, st) {
+function legendEdgeItem(typeKey, st) {
+  return { kind: 'edge', label: typeLabel(lang, typeKey), color: hexColor(st.color), lineStyle: st.lineStyle };
+}
+// 画面の凡例と書き出し（ポスター）が共有する内容。統合モード（B3）では分野を地図ごとの節に分ける
+function legendSections() {
+  return buildLegendSections({
+    mapDefs: Array.isArray(CONFIG.MAP_FILTER) ? CONFIG.MAP_FILTER : null,
+    nodes: data.nodes, groupNames, edgeStyles: EDGE_STYLES, lang,
+    edgesLabel: tOr(lang, 'legendEdges', MAP_FILTER_STRINGS[lang].legendEdges),
+    groupItem: legendGroupItem, edgeItem: legendEdgeItem,
+  });
+}
+function legendChip(item) {
   const s = document.createElement('span');
-  s.className = 'chip';
-  const cls = st.lineStyle === 'dotted' ? 'ln dot' : (st.lineStyle === 'dashed' ? 'ln dash' : 'ln');
-  s.innerHTML = `<span class="${cls}" style="border-top-color:${hexColor(st.color)}"></span>${escHtml(typeLabel(lang, typeKey))}`;
+  s.className = 'chip' + (item.dim ? ' dim' : '');
+  const cls = item.lineStyle === 'dotted' ? 'ln dot' : (item.lineStyle === 'dashed' ? 'ln dash' : 'ln');
+  const mark = item.kind === 'edge'
+    ? `<span class="${cls}" style="border-top-color:${item.color}"></span>`
+    : `<span class="sw" style="background:${item.color}"></span>`;
+  s.innerHTML = mark + escHtml(item.label);
   return s;
 }
 function legendSectionLabel(text) {
@@ -642,29 +694,23 @@ function legendSectionLabel(text) {
   s.textContent = text;
   return s;
 }
+function legendShapeChip({ shape, label, other }) {
+  const s = document.createElement('span');
+  s.className = 'chip shape';
+  const text = other ? tOr(lang, 'legendShapeOther', label) : label;
+  s.innerHTML = `${shapeIcon(shape)}${escHtml(text)}`;
+  return s;
+}
 function renderLegend() {
   legend.innerHTML = '';
-  const defs = Array.isArray(CONFIG.MAP_FILTER) ? CONFIG.MAP_FILTER : null;
-  if (defs?.length) {
-    // 統合モード（B3）: 分野チップを地図ごとの節に分け、辺種別は共通節に1つ
-    const groupsByMap = new Map();
-    for (const n of data.nodes) {
-      if (!groupsByMap.has(n.map)) groupsByMap.set(n.map, []);
-      const arr = groupsByMap.get(n.map);
-      if (!arr.includes(n.group)) arr.push(n.group);
-    }
-    for (const d of defs) {
-      const gs = groupsByMap.get(d.id) ?? [];
-      if (!gs.length) continue;
-      legend.appendChild(legendSectionLabel(lang === 'en' ? (d.en ?? d.id) : (d.ja ?? d.id)));
-      for (const g of gs) legend.appendChild(legendGroupChip(g));
-    }
-    legend.appendChild(legendSectionLabel(tOr(lang, 'legendEdges', MAP_FILTER_STRINGS[lang].legendEdges)));
-  } else {
-    for (const g of groupNames) legend.appendChild(legendGroupChip(g));
+  for (const section of legendSections()) {
+    if (section.label) legend.appendChild(legendSectionLabel(section.label));
+    for (const item of section.items) legend.appendChild(legendChip(item));
   }
-  for (const [typeKey, st] of Object.entries(EDGE_STYLES)) {
-    legend.appendChild(legendEdgeChip(typeKey, st));
+  const shapeRows = shapeLegendRows(typeShapes, nodeShapes, lang);
+  if (shapeRows.length) {
+    legend.appendChild(legendSectionLabel(tOr(lang, 'legendShapes', SHAPE_STRINGS[lang].legendShapes)));
+    for (const row of shapeRows) legend.appendChild(legendShapeChip(row));
   }
 }
 renderLegend();
@@ -684,6 +730,8 @@ let playing = false;
 let selectedId = null;
 // 二点の照合台（#23）。照合中の selectedId は起点（compare.a）のまま
 let compare = null;
+let selectedEdge = null; // 証拠票を出している辺（edgeObjs の要素）。ノードの選択とは排他
+let selectedEdgeAtTop = false;
 // フォーカス減光（#18）。未選択のときは focusKeep === null / focusLevel === 0 で、毎フレームの処理を持たない。
 // 系譜の道（#10）の表示中は系譜が優先される（減光と光点フローは lineageActive() で止まる）
 let lineageOn = false;        // トグルの状態
@@ -849,6 +897,8 @@ function applyTime({ suppressSpawn = false } = {}) {
     o.dim = dim;
   }
   for (const rec of edgeObjs) rec.timeVisible = edgeVisible(rec.edge);
+  // 年代・種別の絞り込みで線が消えたら、証拠票も閉じる
+  if (selectedEdge && !selectedEdge.timeVisible) dropEdgeSelection();
   // 系譜の集合だけをここで決める。経過秒で変わる値は描画ループで毎フレーム求める
   if (lineageOn && selectedId !== null && lineageTypes) {
     const result = lineagePaths(selectedId, edgeObjs.filter(r => r.timeVisible).map(r => r.edge), lineageTypes,
@@ -859,7 +909,8 @@ function applyTime({ suppressSpawn = false } = {}) {
   }
   for (const n of data.nodes) {
     const id = n.id;
-    nodeObjs.get(id).neighbor = lineageView ? lineageView.result.nodes.has(id) : Boolean(nbrs?.has(id));
+    nodeObjs.get(id).neighbor = lineageView ? lineageView.result.nodes.has(id)
+      : Boolean(nbrs?.has(id) || id === selectedEdge?.edge.s || id === selectedEdge?.edge.t);
   }
   focusKeep = compare?.b != null ? nbrs : focusKeepSet(selectedId, data.edges, focusIsEnabled());
   for (const rec of edgeObjs) {
@@ -872,6 +923,7 @@ function applyTime({ suppressSpawn = false } = {}) {
     } else if (compare) {
       if (compare.b !== null) dim = (nbrs.has(e.s) && nbrs.has(e.t)) ? 1.5 : 0.06;
     } else if (selectedId) dim = (e.s === selectedId || e.t === selectedId) ? 1.5 : 0.06;
+    else if (selectedEdge) dim = rec === selectedEdge ? EDGE_PICK.selectedDim : EDGE_PICK.othersDim;
     rec.dim = dim;
   }
   syncLineageBtn();
@@ -1025,6 +1077,7 @@ epochEvents.on(ev => {
   });
   epochLabelSnap = true;
   if (epochPulse !== null && lineageOn) endLineage();
+  if (epochPulse !== null && selectedEdge) { dropEdgeSelection(); applyTime({ suppressSpawn: true }); }
   invalidate();
 });
 let epochCard = null;
@@ -1206,7 +1259,7 @@ playBtn.addEventListener('click', () => {
 });
 let tickCount = 0;
 setInterval(() => {
-  if (!playing || guideState.active || epochQueue.length > 0 || aboutDialog.open) return;
+  if (!playing || guideState.active || epochQueue.length > 0 || aboutDialog.open || bookmarkDialog.open) return;
   tickCount++;
   const min = Number(slider.min);
   const max = Number(slider.max);
@@ -1620,7 +1673,7 @@ function jumpToBin(k) {
     restoredYear: false, reduced: reducedMotion,
   };
   histLastJump = jump;
-  if (selectedId) clearSelection();
+  if (selectedId || selectedEdge) clearSelection();
   // ビン内に年で隠れているノードがあれば、年スライダーを戻す
   if (bin.yearMax > currentYear()) {
     setPlayYear(Number(slider.max));
@@ -1905,6 +1958,7 @@ function renderGuideUI() {
 function startGuide(storyId, triggerEl) {
   if (!storiesValid || !startStoryId) return;
   dismissIntro();
+  if (selectedEdge) { dropEdgeSelection(); applyTime({ suppressSpawn: true }); }
   // エポック表示中にガイドを始めたら、エポックのバッチは畳む（物語を重ねない）
   if (epochDialog.open) {
     epochQueue.length = 0;
@@ -2087,7 +2141,7 @@ guideExit.addEventListener('click', exitGuide);
 
 // 系譜の表示中だけ Esc で解除する（エポックのダイアログ・年代ヒストグラムの Esc とは表示が排他）
 window.addEventListener('keydown', ev => {
-  if (ev.key !== 'Escape' || lineageView === null || guideState.active) return;
+  if (ev.key !== 'Escape' || lineageView === null || guideState.active || bookmarkDialog.open) return;
   ev.preventDefault();
   endLineage({ snap: true });
 });
@@ -2152,6 +2206,7 @@ function resize() {
   renderer.setSize(w, h);
   camera.aspect = w / h;
   guideLineMat.resolution.set(w, h);
+  guideBrokenMat?.resolution.set(w, h);
   for (const batch of edgeBatches.values()) {
     for (const layer of batch.layers) layer.mat.resolution.set(w, h);
   }
@@ -2315,10 +2370,12 @@ async function loadWiki(n) {
 // ---- クリックで詳細＋選択ハイライト ----
 const ray = new THREE.Raycaster();
 let downX = 0, downY = 0;
+let downPointerType = 'mouse'; // click イベントに pointerType が無いブラウザ向け
 renderer.domElement.addEventListener('pointerdown', ev => {
   dismissIntro();
   if (ev.isPrimary) {
     downX = ev.clientX; downY = ev.clientY;
+    downPointerType = ev.pointerType;
   }
 });
 renderer.domElement.addEventListener('wheel', dismissIntro, { passive: true });
@@ -2328,16 +2385,41 @@ function pickNode(ev) {
   const p = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1,
                               -((ev.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(p, camera);
-  const hits = ray.intersectObjects(
-    [...nodeObjs.values()].filter(o => o.appear > 0.3 && o.group.visible).map(o => o.mesh));
-  return hits.length ? hits[0].object.userData.node : null;
+  // 判定は形に依らず、いま描いている大きさの球で行う
+  const hit = pickSphere(ray.ray.origin, ray.ray.direction,
+    [...nodeObjs.values()].filter(o => o.appear > 0.3 && o.group.visible && o.mesh.visible)
+      .map(o => ({ center: o.group.position, radius: o.mesh.scale.x, node: o.mesh.userData.node })));
+  return hit ? hit.node : null;
 }
 // 地図間リンク（#59）。CROSS_MAP_LINKS / CROSS_MAP_NAMES は任意宣言。リンクが無いノードは空文字を返すだけ。
 function crossMapLinkHtml(id) {
   const link = resolveCrossMapLink(CONFIG.CROSS_MAP_LINKS, CONFIG.CROSS_MAP_NAMES, id, lang);
   if (!link) return '';
   const text = tOr(lang, 'crossMapLink', CROSS_MAP_STRINGS[lang].crossMapLink, link.label);
-  return `<p class="cross-map-link"><a href="${escHtml(link.url)}">${escHtml(text)}</a></p>`;
+  return crossMapAnchorHtml(link.url, text);
+}
+function crossMapAnchorHtml(url, text) {
+  return `<p class="cross-map-link"><a href="${escHtml(url)}">${escHtml(text)}</a></p>`;
+}
+// 地図間ワープ（#22）。CROSS_MAP_PEERS は任意宣言。宣言が無ければ何も読まず、何も描かない。
+const commonPeers = peerSlugs(CONFIG.CROSS_MAP_PEERS, location.pathname);
+const loadCommonNodes = commonPeers.length ? createCommonNodeLoader({
+  slugs: commonPeers,
+  selfNodes: data.nodes,
+  fetchFn: (url, init) => fetch(url, init),
+  onError: (slug, err) => console.warn(`cross-map peer unavailable: ${slug}`, err),
+}) : null;
+// 相手地図の読み込み後、表示中のカードの目印の直前へリンクを足す（カード全体は描き直さない）
+async function showCommonLinks(id) {
+  const slot = detail.querySelector('template.common-slot');
+  if (!slot) return;
+  const common = await loadCommonNodes();
+  if (!slot.isConnected || selectedId !== id) return; // 描き直し・選択変更後は捨てる
+  const links = resolveCommonLinks(common, CONFIG.CROSS_MAP_LINKS, CONFIG.CROSS_MAP_NAMES, id, lang);
+  if (!links.length) return;
+  slot.insertAdjacentHTML('beforebegin', links.map(link => crossMapAnchorHtml(
+    link.url, tOr(lang, 'crossMapLink', CROSS_MAP_STRINGS[lang].crossMapLink, link.label))).join(''));
+  refreshSheetGeom();
 }
 function sourceLinkHtml(n) {
   if (!n.link) return '';
@@ -2403,7 +2485,7 @@ function renderDetail(n) {
     ${nt.nobel ? `<p class="nobel">🏅 ${escHtml(nt.nobel)}</p>` : ''}
     <p>${escHtml(t(lang, 'detailFieldLine', nt.field, groupDisplayName(lang, n.group)))}<br>
     ${escHtml(t(lang, 'detailYearLine', yearLabel, conf))}<br>${nt.source ? escHtml(t(lang, 'detailSourceLine', nt.source, n.id)) : `ID: ${escHtml(n.id)}`}</p>
-    ${crossMapLinkHtml(n.id)}
+    ${crossMapLinkHtml(n.id)}${loadCommonNodes ? '<template class="common-slot"></template>' : ''}
     ${sourceLinkHtml(n)}
     ${lineageButtonShown(n.id) ? `<button type="button" id="lineageBtn" aria-pressed="${lineageView !== null}">${escHtml(tOr(lang, 'lineageBtn', LINEAGE_STRINGS[lang].lineageBtn))}</button>` : ''}
     <button type="button" id="compareBtn" class="pair-btn">${escHtml(compareText('compareBtn'))}</button>
@@ -2414,6 +2496,7 @@ function renderDetail(n) {
   document.getElementById('lineageBtn')?.addEventListener('click', toggleLineage);
   document.getElementById('compareBtn').addEventListener('click', startCompare);
   setSheetStage(sheetStage);
+  if (loadCommonNodes) showCommonLinks(n.id);
 }
 function setSheetStage(next) {
   sheetStage = next;
@@ -2461,6 +2544,7 @@ detail.addEventListener('click', ev => {
   if (sheetGeom.shown && sheetGrip(ev.target)) moveSheet('tap');
 });
 function clearSelection() {
+  dropEdgeSelection();
   endLineage({ apply: false });
   compare = null;
   selectedId = null;
@@ -2474,18 +2558,88 @@ function clearSelection() {
 renderer.domElement.addEventListener('click', ev => {
   if (guideState.active) return; // ガイド中は選択・解除とも無効
   if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
+  // ノードの判定を常に先にする。球に当たらなかったときだけ線を調べる
   const picked = pickNode(ev);
   const tap = pairCompareTap(compare, picked?.id ?? null);
   if (tap.handled) {
     if (tap.state !== compare) setCompare(tap.state);
     return;
   }
-  if (!picked) { clearHistHighlight(); clearSelection(); return; }
-  selectNode(picked);
+  if (picked) { selectNode(picked); return; }
+  const rec = pickEdgeAt(ev, ev.pointerType || downPointerType);
+  clearHistHighlight();
+  if (rec) selectEdge(rec, ev.clientY);
+  else clearSelection();
 });
+
+// ---- 線の証拠票（#24） ----
+const edgeCard = createEdgeCard(mapArea, {
+  onClose: () => clearSelection(),
+});
+function pickEdgeAt(ev, pointerType) {
+  // エポック表示中は選択の強調を使わないので、線も選ばない
+  if (epochPulse !== null) return null;
+  const r = renderer.domElement.getBoundingClientRect();
+  const point = { x: ev.clientX - r.left, y: ev.clientY - r.top };
+  camera.updateMatrixWorld();
+  const toView = id => pos.get(id).clone().applyMatrix4(camera.matrixWorldInverse);
+  const toScreen = v => {
+    const q = new THREE.Vector3(v.x, v.y, v.z).applyMatrix4(camera.projectionMatrix);
+    return { x: (q.x + 1) * r.width / 2, y: (1 - q.y) * r.height / 2 };
+  };
+  const circles = [];
+  for (const [id, o] of nodeObjs) {
+    if (!(o.appear > 0.3 && o.group.visible)) continue;
+    const v = toView(id);
+    if (v.z > -camera.near) continue;
+    circles.push({ ...toScreen(v), r: worldRadiusToPx(o.mesh.scale.x, -v.z, r.height) });
+  }
+  if (nodeBlocks(point, circles, nodeGuardPx(pointerType))) return null;
+  const segments = [];
+  for (const rec of edgeObjs) {
+    if (!rec.timeVisible) continue;
+    const alpha = Math.max(...edgeBatches.get(rec.batchKey).layers.map(layer => layer.alpha.array[rec.slot]));
+    if (!edgePickable(alpha, EDGE_STYLES[rec.type].opacity * EDGE_NORMAL_ALPHA_SCALE)) continue;
+    const clipped = clipSegmentNear(toView(rec.edge.s), toView(rec.edge.t), camera.near);
+    if (clipped) segments.push({ a: toScreen(clipped[0]), b: toScreen(clipped[1]), item: rec });
+  }
+  return pickEdge(segments, point, tolerancePx(pointerType));
+}
+function renderEdgeCard() {
+  const e = selectedEdge.edge;
+  const name = id => nodeText(lang, byId.get(id)).name || id;
+  styleEdgeBadge(edgeCard.badge, e.type);
+  edgeCard.show({
+    from: name(e.s),
+    to: name(e.t),
+    basis: basisView(edgeBasis(lang, e), e.basis),
+    source: sourceLabel(lang, e.source),
+  }, (key, ...args) => tOr(lang, key, EDGE_CARD_STRINGS[lang][key], ...args), { atTop: selectedEdgeAtTop });
+}
+// 状態と札だけを片付ける。線の太さは呼び出し側の applyTime() が戻す
+function dropEdgeSelection() {
+  if (!selectedEdge) return;
+  selectedEdge = null;
+  edgeCard.hide();
+}
+function selectEdge(rec, clientY) {
+  if (selectedId !== null) clearSelection();
+  selectedEdge = rec;
+  const area = mapArea.getBoundingClientRect();
+  selectedEdgeAtTop = clientY > area.top + area.height / 2;
+  renderEdgeCard();
+  applyTime({ suppressSpawn: true });
+}
+window.addEventListener('keydown', ev => {
+  if (ev.key !== 'Escape' || !selectedEdge || aboutDialog.open || epochDialog.open) return;
+  ev.preventDefault();
+  clearSelection();
+});
+
 function selectNode(n) {
   clearHistHighlight();
   compare = null;
+  dropEdgeSelection();
   if (lineageOn) {
     if (n.id !== selectedId) {
       if (hasLineageEdge(n.id, data.edges, lineageTypes)) {
@@ -2525,6 +2679,124 @@ renderer.domElement.addEventListener('pointerleave', () => { hoverPointer = null
 renderer.domElement.addEventListener('pointercancel', () => { hoverPointer = null; pointerButtons = 0; invalidate(); });
 
 updatePlayBtnUI();
+// ---- ポスター書き出し（Issue #28） ----
+// index.html を変えずに済むよう、ボタンは地図領域へ足す（ガイド中は #controls が inert になる）
+const posterBtn = document.createElement('button');
+posterBtn.type = 'button';
+posterBtn.id = 'posterBtn';
+posterBtn.className = 'map-btn';
+mapArea.appendChild(posterBtn);
+const posterText = (key, ...args) => tOr(lang, key, POSTER_STRINGS[lang][key], ...args);
+function renderPosterBtn() {
+  posterBtn.textContent = posterText('posterBtn');
+  posterBtn.setAttribute('aria-label', posterText('posterBtnAria'));
+}
+renderPosterBtn();
+
+// ガイド中の辺の札は DOM なので、出ていれば同じ位置へ描き写す
+function drawPosterEdgeTag(ctx) {
+  if (edgeTagEl.hidden) return;
+  const w = edgeTagEl.offsetWidth, h = edgeTagEl.offsetHeight;
+  const x = parseFloat(edgeTagEl.style.left), y = parseFloat(edgeTagEl.style.top);
+  if (!(w > 0 && Number.isFinite(x) && Number.isFinite(y))) return;
+  const css = getComputedStyle(edgeTagEl);
+  ctx.fillStyle = css.backgroundColor;
+  ctx.strokeStyle = css.borderTopColor;
+  ctx.lineWidth = 2;
+  ctx.setLineDash(css.borderTopStyle === 'dashed' ? [4, 3] : css.borderTopStyle === 'dotted' ? [2, 2] : []);
+  ctx.beginPath();
+  ctx.roundRect(x - w / 2 + 1, y - h / 2 + 1, w - 2, h - 2, h / 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = css.color;
+  ctx.font = `${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(edgeTagEl.textContent, x, y);
+}
+
+// 現在の状態を合成したキャンバスを作る。WebGL は倍率を上げて1回描き、写し取ったら元の倍率で描き直す。
+// 同じタスク内で戻すので、途中の状態は画面に出ない。
+async function composePoster() {
+  // 消失中に描くと地図の欠けた画像になるので、失敗として扱う
+  if (renderer.getContext().isContextLost()) throw new Error('WebGL context lost');
+  const bgImage = bgTexture.blob ? await createImageBitmap(bgTexture.blob) : null;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const mapW = Math.max(stage.clientWidth, 1), mapH = Math.max(stage.clientHeight, 1);
+  const mapName = t(lang, 'docTitle');
+  const range = yearRange(data.nodes.map(n => n.year), currentYear(), y => (y === START_YEAR ? timeLabelText(y, lang) : formatYear(y, lang)));
+  const layout = layoutPoster({
+    mapW, mapH,
+    title: t(lang, 'siteTitle'),
+    mapName: posterText('posterMapName', mapName),
+    yearText: posterText('posterYearRange', range.from, range.to),
+    sections: legendSections(),
+    measure: (text, font) => { ctx.font = font; return ctx.measureText(text).width; },
+  });
+  const scale = posterScale({
+    mapW, mapH, width: layout.width, height: layout.height, maxSide: renderer.capabilities.maxTextureSize,
+  });
+  canvas.width = Math.floor(layout.width * scale);
+  canvas.height = Math.floor(layout.height * scale);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = hexColor(THEME.background);
+  ctx.fillRect(0, 0, layout.width, layout.height);
+
+  const { map } = layout;
+  ctx.save();
+  ctx.translate(map.x, map.y);
+  ctx.beginPath();
+  ctx.rect(0, 0, map.w, map.h);
+  ctx.clip();
+  if (bgImage) {
+    const pattern = ctx.createPattern(bgImage, 'repeat');
+    pattern.setTransform(new DOMMatrix().scale(bgTexture.tile / bgImage.width, bgTexture.tile / bgImage.height));
+    ctx.globalAlpha = bgTexture.opacity;
+    ctx.fillStyle = pattern;
+    ctx.fillRect(0, 0, map.w, map.h);
+    ctx.globalAlpha = 1;
+    bgImage.close();
+  }
+  const screenRatio = renderer.getPixelRatio();
+  try {
+    renderer.setPixelRatio(scale);
+    renderer.render(scene, camera);
+    ctx.drawImage(renderer.domElement, 0, 0, map.w, map.h);
+  } finally {
+    renderer.setPixelRatio(screenRatio);
+    renderer.render(scene, camera);
+    prevRendered = false; // 書き出しにかかった時間を描画品質の自動調整に数えない
+  }
+  drawPosterEdgeTag(ctx);
+  ctx.restore();
+  drawPosterOps(ctx, layout.ops);
+  return { canvas, scale, fileName: posterFileName(mapName, range.to) };
+}
+
+let posterBusy = false;
+async function exportPoster() {
+  if (posterBusy) return;
+  posterBusy = true;
+  try {
+    const { canvas, fileName } = await composePoster();
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('toBlob returned null');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  } catch (err) {
+    console.error('Poster export failed:', err);
+    window.alert(posterText('posterError'));
+  } finally {
+    posterBusy = false;
+  }
+}
+posterBtn.addEventListener('click', exportPoster);
+// ---- ポスター書き出しここまで ----
+
 setupSlider();
 renderViewModeBtn();
 
@@ -2539,6 +2811,8 @@ onLangChange(nextLang => {
   renderLegendToggle();
   updatePlayBtnUI();
   renderViewModeBtn();
+  renderPosterBtn();
+  renderStateUi();
   if (histEnabled) updateHistLabel();
   applyTime({ suppressSpawn: true }); // ラベル差し替えの再描画もここで要求される
   if (compare) {
@@ -2550,6 +2824,7 @@ onLangChange(nextLang => {
   } else {
     renderDetailDefault();
   }
+  if (selectedEdge) renderEdgeCard();
   if (guideState.active) {
     guideState = { ...guideState, elapsed: 0 };
     renderGuideUI();
@@ -2599,6 +2874,7 @@ function freezePhysics() {
     if (controls.autoRotate) autoRotateFade = { elapsed: 0 };
   }
   fitOnFreeze();
+  settleViewState();
 }
 // 物理の再開：連続時間をリセットし、通常時のみ凍結を解除してフレームを要求する。
 // 出現やリリースで設定した速度は消さない。
@@ -2715,7 +2991,7 @@ function syncPositions() {
   for (const rec of edgeObjs) {
     const e = rec.edge;
     if (!_changedIds.has(e.s) && !_changedIds.has(e.t)) continue;
-    edgeBatches.get(rec.type).write(rec.slot, pos.get(e.s), pos.get(e.t));
+    edgeBatches.get(rec.batchKey).write(rec.slot, pos.get(e.s), pos.get(e.t));
   }
   for (const batch of edgeBatches.values()) {
     const uploaded = batch.flushPositions();
@@ -2741,6 +3017,9 @@ function syncPositions() {
 // 動きを減らす設定の動的切替
 reducedQuery.addEventListener('change', ev => {
   reducedMotion = ev.matches;
+  for (const batch of edgeBatches.values()) batch.setReduced(reducedMotion);
+  if (guideBrokenMat) guideBrokenMat.uniforms.brokenStatic.value = reducedMotion ? 1 : 0;
+  invalidate();
   guideState = Guide.setReduced(guideState, reducedMotion);
   updateEpochCard(card => EpochAuto.setReduced(card, reducedMotion));
   if (reducedMotion) {
@@ -2925,11 +3204,25 @@ window.addEventListener('pointercancel', cancelDrag);
 renderer.domElement.addEventListener('lostpointercapture', cancelDrag);
 window.addEventListener('blur', () => endDrag({ inertia: false }));
 
-// ---- 深リンク #node=<ID>（#59）。初回ロードと hashchange。不正・存在しない ID は何もしない ----
+// ---- 深リンク #node=<ID>（#59）と状態つき共有URL #s=（#21）。初回ロードと hashchange。不正・存在しない ID は何もしない ----
 let fragmentState = { pending: false };
+let statePending = false; // ガイド中に #s= が来た（終了時に反映する）
 function applyNodeFragment(type = 'hash') {
+  const { state, nodeHash } = parseStateFragment(location.hash);
+  if (type === 'hash') statePending = false;
+  if (state && (type === 'hash' || statePending)) {
+    fragmentState = { pending: false };
+    if (guideState.active) { statePending = true; return; }
+    statePending = false;
+    // #s= の n があれば #node= より優先する
+    applyViewState(state, state.n ?? reduceFragment(fragmentState, {
+      type: 'hash', hash: nodeHash, guideActive: false, has: id => byId.has(id),
+    }).select);
+    return;
+  }
+  if (state) return;
   const r = reduceFragment(fragmentState, {
-    type, hash: location.hash, guideActive: guideState.active, has: id => byId.has(id),
+    type, hash: nodeHash, guideActive: guideState.active, has: id => byId.has(id),
   });
   fragmentState = r.state;
   if (r.select === null) return;
@@ -2938,6 +3231,197 @@ function applyNodeFragment(type = 'hash') {
   if (n.year != null && n.year > currentYear()) setPlayYear(Number(slider.max));
   selectNode(n);
 }
+
+// ---- 状態の保存・共有（#21） ----
+// 配置が収束する前に当てた視点は、収束した時点でもう一度合わせる（その間に操作があればやめる）
+let viewPending = null; // { state, id, position, target }
+
+// state: 検証済みの状態。id: 選択するノード（地図に無ければ選択しない）
+function applyViewState(state, id = state.n) {
+  dismissIntro();
+  if (epochDialog.open) {
+    epochQueue.length = 0;
+    // close イベントは非同期。後から自動回転を戻されると視点がずれるので、先に破棄する
+    epochAutoRotateHold = null;
+    epochDialog.close();
+  }
+  if (playing) {
+    playing = false;
+    updatePlayBtnUI();
+  }
+  clearHistHighlight();
+  endLineage({ apply: false });
+  setPlayYear(restoreYear(state.y, Number(slider.min)));
+  applyTime({ suppressSpawn: reducedMotion || bakedStart });
+  const n = id === null ? undefined : byId.get(id);
+  if (n) selectNode(n);
+  else clearSelection();
+  syncYearHist();
+
+  controls.autoRotate = false;
+  autoRotateFade = null;
+  controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
+  camAnim = null;
+  // 全景追従（fit）に引き戻されないよう、手動の視点にする
+  cameraMode = Guide.nextCameraMode(cameraMode, 'select-move').mode;
+  clearViewOffsetNow();
+  camera.position.fromArray(state.c);
+  controls.target.fromArray(state.t);
+  controls.update();
+  viewPending = {
+    state, id: n?.id ?? null, position: camera.position.clone(), target: controls.target.clone(),
+  };
+  if (physicsFrozen) settleViewState({ instant: true });
+  invalidate();
+}
+
+function settleViewState({ instant = false } = {}) {
+  const p = viewPending;
+  if (!p) return;
+  viewPending = null;
+  const untouched = !guideState.active && cameraMode === 'manual' && selectedId === p.id
+    && camera.position.distanceTo(p.position) < 0.5 && controls.target.distanceTo(p.target) < 0.5;
+  if (!untouched || p.id === null) return;
+  const view = restoreView(p.state, pos.get(p.id), fitViewport());
+  moveCameraTo({
+    position: toVec(view.position),
+    target: toVec(view.target),
+    viewOffset: { x: 0, y: curViewOffset.y },
+  }, { type: 'state', instant });
+}
+
+const stateText = (key, ...args) => tOr(lang, key, STATE_STRINGS[lang][key], ...args);
+const currentViewState = () => makeState({
+  position: camera.position, target: controls.target, selectedId, year: currentYear(),
+});
+const makeEl = (tag, props = {}) => Object.assign(document.createElement(tag), props);
+
+const stateRow = makeEl('div', { className: 'row state-row' });
+const shareBtn = makeEl('button', { type: 'button', id: 'shareBtn' });
+const bookmarkBtn = makeEl('button', { type: 'button', id: 'bookmarkBtn' });
+const shareStatus = makeEl('span', { className: 'share-status' });
+shareStatus.setAttribute('role', 'status');
+const shareUrlBox = makeEl('input', { type: 'text', className: 'share-url', readOnly: true, hidden: true });
+stateRow.append(shareBtn, bookmarkBtn, shareStatus, shareUrlBox);
+legend.before(stateRow);
+
+const bookmarkDialog = makeEl('dialog', { id: 'bookmarkDialog' });
+bookmarkDialog.setAttribute('closedby', 'any');
+bookmarkDialog.setAttribute('aria-labelledby', 'bookmarkTitle');
+const bookmarkTitle = makeEl('h2', { id: 'bookmarkTitle' });
+const bookmarkForm = makeEl('form', { className: 'bookmark-form' });
+const bookmarkNameLabel = makeEl('span');
+const bookmarkNameInput = makeEl('input', { type: 'text', maxLength: BOOKMARK_NAME_MAX, autocomplete: 'off' });
+const bookmarkLabel = makeEl('label');
+bookmarkLabel.append(bookmarkNameLabel, bookmarkNameInput);
+const bookmarkSaveBtn = makeEl('button', { type: 'submit' });
+bookmarkForm.append(bookmarkLabel, bookmarkSaveBtn);
+const bookmarkMessage = makeEl('p', { className: 'note' });
+bookmarkMessage.setAttribute('role', 'status');
+const bookmarkList = makeEl('ul', { className: 'bookmark-list' });
+const bookmarkEmpty = makeEl('p', { className: 'note' });
+const bookmarkCloseBtn = makeEl('button', { type: 'button' });
+const bookmarkActions = makeEl('div', { className: 'dialog-actions' });
+bookmarkActions.append(bookmarkCloseBtn);
+bookmarkDialog.append(bookmarkTitle, bookmarkForm, bookmarkMessage, bookmarkList, bookmarkEmpty, bookmarkActions);
+document.body.append(bookmarkDialog);
+installLightDismissFallback(bookmarkDialog);
+
+const bookmarkKey = bookmarkStorageKey(STORAGE_KEY);
+function readBookmarks() {
+  try {
+    return parseBookmarks(window.localStorage.getItem(bookmarkKey));
+  } catch {
+    return [];
+  }
+}
+function writeBookmarks(list) {
+  try {
+    window.localStorage.setItem(bookmarkKey, JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function renderBookmarks() {
+  const list = readBookmarks();
+  bookmarkList.replaceChildren(...list.map(({ name, state }) => {
+    const li = makeEl('li');
+    const load = makeEl('button', { type: 'button', className: 'bookmark-load', textContent: name });
+    load.addEventListener('click', () => {
+      bookmarkDialog.close();
+      applyViewState(state);
+    });
+    const del = makeEl('button', { type: 'button', textContent: stateText('bookmarkDelete') });
+    del.setAttribute('aria-label', stateText('bookmarkDeleteAria', name));
+    del.addEventListener('click', () => {
+      const ok = writeBookmarks(removeBookmark(readBookmarks(), name));
+      bookmarkMessage.textContent = ok ? '' : stateText('bookmarkSaveFailed');
+      renderBookmarks();
+      bookmarkNameInput.focus();
+    });
+    li.append(load, del);
+    return li;
+  }));
+  bookmarkEmpty.hidden = list.length > 0;
+}
+
+function renderStateUi() {
+  shareBtn.textContent = stateText('shareBtn');
+  bookmarkBtn.textContent = stateText('bookmarkBtn');
+  shareStatus.textContent = '';
+  shareUrlBox.hidden = true;
+  shareUrlBox.setAttribute('aria-label', stateText('shareUrlLabel'));
+  bookmarkTitle.textContent = stateText('bookmarkTitle');
+  bookmarkNameLabel.textContent = stateText('bookmarkName');
+  bookmarkSaveBtn.textContent = stateText('bookmarkSave');
+  bookmarkCloseBtn.textContent = stateText('bookmarkClose');
+  bookmarkEmpty.textContent = stateText('bookmarkEmpty');
+  bookmarkMessage.textContent = '';
+  renderBookmarks();
+}
+renderStateUi();
+
+shareBtn.addEventListener('click', async () => {
+  dismissIntro();
+  const url = buildStateUrl(location.href, currentViewState());
+  shareStatus.textContent = '';
+  shareUrlBox.hidden = true;
+  try {
+    await navigator.clipboard.writeText(url);
+    shareStatus.textContent = stateText('shareCopied');
+  } catch {
+    // 非セキュアな配信や権限拒否では、手で写せるように URL を出す
+    shareStatus.textContent = stateText('shareFailed');
+    shareUrlBox.value = url;
+    shareUrlBox.hidden = false;
+    shareUrlBox.select();
+  }
+});
+bookmarkBtn.addEventListener('click', () => {
+  dismissIntro();
+  bookmarkMessage.textContent = '';
+  bookmarkNameInput.value = '';
+  renderBookmarks();
+  bookmarkDialog.showModal();
+  bookmarkNameInput.focus();
+});
+bookmarkCloseBtn.addEventListener('click', () => bookmarkDialog.close());
+bookmarkForm.addEventListener('submit', ev => {
+  ev.preventDefault();
+  const name = normalizeBookmarkName(bookmarkNameInput.value);
+  if (!name) {
+    bookmarkMessage.textContent = stateText('bookmarkNeedName');
+    return;
+  }
+  const ok = writeBookmarks(addBookmark(readBookmarks(), name, currentViewState()));
+  bookmarkMessage.textContent = ok ? '' : stateText('bookmarkSaveFailed');
+  if (ok) bookmarkNameInput.value = '';
+  renderBookmarks();
+});
+// ---- 状態の保存・共有ここまで ----
+
 window.addEventListener('hashchange', () => applyNodeFragment('hash'));
 applyNodeFragment('hash');
 
@@ -3049,6 +3533,9 @@ if (engineDebug) {
     },
     focusLevel() { return focusLevel; },
     frameNo() { return frameNo; },
+    selectedEdge() {
+      return selectedEdge && { s: selectedEdge.edge.s, t: selectedEdge.edge.t };
+    },
     select(id) {
       const n = byId.get(id);
       if (n && !guideState.active) selectNode(n);
@@ -3064,6 +3551,12 @@ if (engineDebug) {
         gain: pulseGain(epochPulse, reducedMotion),
       };
     },
+    screenOf(id) {
+      const p = pos.get(id);
+      return p && Guide.projectToScreen(p, currentView(), fitViewport());
+    },
+    viewState() { return currentViewState(); },
+    physicsFrozen() { return physicsFrozen; },
     viewMode() {
       return { mode: viewMode.mode, zScale: viewMode.zScale, animating: !!viewMode.anim, pinned: !!viewBaseZ };
     },
@@ -3181,9 +3674,23 @@ function updateGuideLineVerts(idA, idB) {
   }
 }
 
-function updateGuideLine(idA, idB, type) {
+function brokenGuideMaterial(type) {
+  if (!guideBrokenMat) {
+    guideBrokenMat = new LineMaterial({ transparent: true, resolution: guideLineMat.resolution.clone() });
+    applyBrokenShader(guideBrokenMat, reducedMotion);
+  }
+  const st = EDGE_STYLES[type] ?? EDGE_STYLES[EDGE_DEFAULT];
+  guideBrokenMat.color.setHex(st.color);
+  guideBrokenMat.linewidth = st.guideWidth ?? 4;
+  return guideBrokenMat;
+}
+
+function updateGuideLine(idA, idB, type, edge) {
   setGuideLineStyle(type);
-  updateGuideLineVerts(idA, idB);
+  const broken = brokenEdges.has(edge);
+  guideLine.material = broken ? brokenGuideMaterial(type) : guideLineMat;
+  // 断絶の表現は向きを持つので、ストーリーの順ではなく辺の始点→終点に合わせる
+  updateGuideLineVerts(broken ? edge.s : idA, broken ? edge.t : idB);
   guideLine.visible = true;
 }
 
@@ -3330,7 +3837,7 @@ function applyQuality() {
   const { dpr, sphere, glow } = quality.settings;
   if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
   const geo = sphereGeos.get(sphereKey(sphere));
-  for (const o of nodeObjs.values()) o.mesh.geometry = geo;
+  for (const o of nodeObjs.values()) if (!shapeGeos.has(o.shape)) o.mesh.geometry = geo;
   if (glow) setGlowsVisible(true); // 不透明度を上げる前に描画対象へ戻す
   if (reducedMotion) {
     glowQuality = glowTarget();
@@ -3629,7 +4136,7 @@ frame = (rawDt, takeInvalidation) => {
   if (inGuideFocus && activeCur) {
     const { idA, idB, edge, story, step } = activeCur;
     const type = edge?.type ?? story.edgeTypes[step];
-    updateGuideLine(idA, idB, type);
+    updateGuideLine(idA, idB, type, edge);
 
     camera.getWorldDirection(_camDir);
     const camPos = camera.position;
@@ -3884,7 +4391,7 @@ frame = (rawDt, takeInvalidation) => {
     rec.lineageAlpha = lineageAlpha;
     const eo = edgeOverride(epochPulse, e.s, e.t, reducedMotion);
     const baseDim = eo?.dim ?? rec.dim;
-    edgeBatches.get(rec.type).setAlpha(rec.slot, lineageAlpha
+    edgeBatches.get(rec.batchKey).setAlpha(rec.slot, lineageAlpha
       ?? edgeAlphaOf(rec, edgeMode, filterActive ? baseDim * mapFilterEdgeFactor(filterCoef, e) : baseDim, activeCur, passedPairs, eo?.pulse ?? 1));
   }
   for (const batch of edgeBatches.values()) batch.flushAlphas();
@@ -3896,6 +4403,7 @@ frame = (rawDt, takeInvalidation) => {
   const sampleMs = frameSampleGate(wasRendered, true, rawDt);
   if (sampleMs !== null) quality.sample(sampleMs, performance.now());
   applyQuality();
+  for (const m of faceMeshes) m.quaternion.copy(camera.quaternion).multiply(faceTilt);
   renderer.render(scene, camera);
   prevRendered = true;
   perf.count('render');
