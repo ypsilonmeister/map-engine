@@ -72,6 +72,10 @@ import {
   createPerf,
 } from './physics_freeze.js';
 import {
+  PHYS, DEFAULT_SEED, hashSeed, createRng, randomUnit, initialPosition,
+  createAdaptive, updateAdaptive, stepSimulation,
+} from './physics_sim.js';
+import {
   computeSheetOffsetY, followOffset, sheetTopInCanvas, fullSheetMaxHeight, nextSheetStage, SHEET_STRINGS,
 } from './sheet_offset.js';
 import { QUALITY_TIERS, createQualityController, frameSampleGate, qualityMode } from './quality_auto.js';
@@ -298,17 +302,14 @@ let bakedStart = false;
     for (const id of initial.keys()) settledIds.add(id); // 静止配置は広がった配置として扱う
   }
   for (const n of data.nodes) {
-    const p = initial?.get(n.id);
-    if (p) {
-      pos.set(n.id, new THREE.Vector3(p.x, p.y, p.z));
-    } else if (CONFIG.CLUSTER_KEY && groupCenter.has(clusterKeyOf(n))) {
+    let p = initial?.get(n.id);
+    if (!p) {
+      // ノードごとのシードで決める（並び順や件数に依存せず、同じデータなら毎回同じ配置から始まる）。
       // クラスタモードの初期配置は、自クラスタ中心の周りから始める
-      const c = groupCenter.get(clusterKeyOf(n));
-      const off = new THREE.Vector3().randomDirection().multiplyScalar(Math.random() * 3);
-      pos.set(n.id, new THREE.Vector3(c.x + off.x, c.y + off.y, c.z + off.z));
-    } else {
-      pos.set(n.id, new THREE.Vector3().randomDirection().multiplyScalar(Math.random() * 3));
+      const c = CONFIG.CLUSTER_KEY ? groupCenter.get(clusterKeyOf(n)) : undefined;
+      p = initialPosition(createRng(hashSeed(DEFAULT_SEED, n.id)), c);
     }
+    pos.set(n.id, new THREE.Vector3(p.x, p.y, p.z));
   }
 }
 const vel = new Map(data.nodes.map(n => [n.id, new THREE.Vector3()]));
@@ -2770,16 +2771,6 @@ onLangChange(nextLang => {
 });
 
 // ---- 物理シミュレーション ----
-const PHYS = {
-  repulsion: 1500,
-  cutoff: 80,
-  springK: 2.4,
-  restLen: 15,
-  groupPull: 0.35,
-  centerPull: 0.05,
-  damping: 0.55,
-  maxSpeed: 70,
-};
 const force = new Map(data.nodes.map(n => [n.id, new THREE.Vector3()]));
 function physActive(n) {
   if (guideState.active) return true;
@@ -2820,13 +2811,15 @@ function wakePhysics() {
 
 function spawnNode(n) {
   const p = pos.get(n.id);
-  const off = new THREE.Vector3().randomDirection().multiplyScalar(Math.random() * 3);
+  const rng = createRng(hashSeed(DEFAULT_SEED, `spawn:${n.id}`));
+  const unit = () => { const u = randomUnit(rng); return new THREE.Vector3(u.x, u.y, u.z); };
+  const off = unit().multiplyScalar(rng() * 3);
   p.copy(off);
   markMoved(n.id);
   settledIds.delete(n.id);
-  const dir = off.length() > 0.5 ? off.clone().normalize() : new THREE.Vector3().randomDirection();
-  dir.add(new THREE.Vector3().randomDirection().multiplyScalar(0.6)).normalize();
-  vel.get(n.id).copy(dir.multiplyScalar(18 + Math.random() * 14));
+  const dir = off.length() > 0.5 ? off.clone().normalize() : unit();
+  dir.add(unit().multiplyScalar(0.6)).normalize();
+  vel.get(n.id).copy(dir.multiplyScalar(18 + rng() * 14));
   for (const m of data.nodes) {
     if (m.id === n.id || !physActive(m)) continue;
     const q = pos.get(m.id);
@@ -2836,67 +2829,30 @@ function spawnNode(n) {
   }
 }
 let dragId = null;
+// 適応斥力（physics_sim.js）。焼き込み座標の地図は一様な斥力で収束させた配置なので適用しない
+// （起こしたときに全体が別の釣り合いへ流れないように）。?adaptive=off は比較計測用。
+const adaptive = !bakedStart && new URLSearchParams(location.search).get('adaptive') !== 'off'
+  ? createAdaptive() : null;
 const activeNodes = [];
+let activeEdges = [];
+function collectActive() {
+  activeEdges = data.edges.filter(e => physActive(byId.get(e.s)) && physActive(byId.get(e.t)));
+  activeNodes.length = 0;
+  for (const n of data.nodes) if (physActive(n)) activeNodes.push(n);
+}
 // 1サブステップ積分し、対象ノードの速度制限後の最大速度を返す（対象ゼロなら 0）。
-// heat は冷却係数（1 = 通常）。力に掛け、下がった分だけ減衰を強める。
+// 呼び出し前に collectActive() で対象を集めておく。
 function stepPhysics(dt, heat = 1) {
   perf.count('stepPhysics');
-  const nodes = data.nodes;
-  activeNodes.length = 0;
-  for (const n of nodes) {
-    force.get(n.id).set(0, 0, 0);
-    if (physActive(n)) activeNodes.push(n);
-  }
-  for (let i = 0; i < activeNodes.length; i++) {
-    const a = activeNodes[i];
-    const pa = pos.get(a.id);
-    const fa = force.get(a.id);
-    for (let j = i + 1; j < activeNodes.length; j++) {
-      const b = activeNodes[j];
-      const pb = pos.get(b.id);
-      const dx = pa.x - pb.x, dy = pa.y - pb.y, dz = pa.z - pb.z;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 > PHYS.cutoff * PHYS.cutoff || d2 < 1e-6) continue;
-      const s = (PHYS.repulsion / Math.max(d2, 9)) / Math.sqrt(d2);
-      const fb = force.get(b.id);
-      fa.x += dx * s; fa.y += dy * s; fa.z += dz * s;
-      fb.x -= dx * s; fb.y -= dy * s; fb.z -= dz * s;
-    }
-  }
-  for (const e of data.edges) {
-    if (!physActive(byId.get(e.s)) || !physActive(byId.get(e.t))) continue;
-    const pa = pos.get(e.s), pb = pos.get(e.t);
-    const dx = pb.x - pa.x, dy = pb.y - pa.y, dz = pb.z - pa.z;
-    const d = Math.max(Math.sqrt(dx * dx + dy * dy + dz * dz), 0.01);
-    const f = PHYS.springK * (d - PHYS.restLen) / d;
-    const fa = force.get(e.s), fb = force.get(e.t);
-    fa.x += dx * f; fa.y += dy * f; fa.z += dz * f;
-    fb.x -= dx * f; fb.y -= dy * f; fb.z -= dz * f;
-  }
-  const dampF = Math.exp(-(PHYS.damping + (1 - heat) * FREEZE.coolExtraDamping) * dt);
-  const fScale = dt * heat;
-  let maxSp = 0;
-  for (const n of activeNodes) {
-    const p = pos.get(n.id), v = vel.get(n.id), f = force.get(n.id);
-    const c = groupCenter.get(clusterKeyOf(n));
-    if (c) {
-      f.x += (c.x - p.x) * PHYS.groupPull;
-      f.y += (c.y - p.y) * PHYS.groupPull;
-      f.z += (c.z - p.z) * PHYS.groupPull;
-    }
-    f.x -= p.x * PHYS.centerPull; f.y -= p.y * PHYS.centerPull; f.z -= p.z * PHYS.centerPull;
-    if (n.id === dragId) { v.set(0, 0, 0); continue; }
-    v.addScaledVector(f, fScale);
-    v.multiplyScalar(dampF);
-    let sp = v.length();
-    if (sp > PHYS.maxSpeed) { v.multiplyScalar(PHYS.maxSpeed / sp); sp = PHYS.maxSpeed; }
-    if (sp > maxSp) maxSp = sp;
-    if (sp > 0 && dt > 0) {
-      p.addScaledVector(v, dt);
-      movedIds.add(n.id);
-    }
-  }
-  return maxSp;
+  return stepSimulation(dt, heat, {
+    nodes: activeNodes,
+    edges: activeEdges,
+    pos, vel, force,
+    centerOf: n => groupCenter.get(clusterKeyOf(n)),
+    multipliers: adaptive?.mult,
+    dragId,
+    movedIds,
+  });
 }
 
 // 移動候補のうち実際に表示座標が変わったノードの group と、その端点を持つ辺だけを更新する。
@@ -3867,6 +3823,8 @@ frame = (rawDt, takeInvalidation) => {
   // 1. 物理更新と収束判定
   if (!physicsFrozen && dt > 0) {
     const sub = 2, sdt = dt / sub;
+    collectActive();
+    if (adaptive) updateAdaptive(adaptive, activeNodes, pos, sinceWake);
     const m1 = stepPhysics(sdt, coolingHeat(sinceWake + sdt));
     const m2 = stepPhysics(sdt, coolingHeat(sinceWake + dt));
     sinceWake += dt;
